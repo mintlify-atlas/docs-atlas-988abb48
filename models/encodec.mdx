@@ -1,0 +1,183 @@
+---
+title: 'EnCodec: Neural Audio Codec and Discrete Tokenizer'
+description: 'Learn how EnCodec encodes and decodes audio using residual vector quantization, and how it serves as the tokenizer backbone for MusicGen and AudioGen.'
+---
+
+EnCodec is a high-fidelity neural audio codec that compresses waveforms into sequences of discrete integer codes using a SEANet encoder-decoder architecture with a Residual Vector Quantization (RVQ) bottleneck. Because the discrete token stream is invertible — audio can be reconstructed from codes alone — EnCodec acts as the tokenizer backbone for autoregressive and masked generative models like [MusicGen](/models/musicgen), [AudioGen](/models/audiogen), and [MAGNeT](/models/magnet). AudioCraft exposes several model classes and a unified `CompressionModel` interface so that different codec backends can be swapped without changing generation code.
+
+## Model classes
+
+AudioCraft defines a hierarchy of compression models, all implementing the `CompressionModel` abstract base class.
+
+<CardGroup cols={2}>
+  <Card title="CompressionModel" icon="layer-group">
+    Abstract base class defining the `encode`, `decode`, and `decode_latent` interface. Used throughout AudioCraft wherever a tokenizer is expected.
+  </Card>
+  <Card title="EncodecModel" icon="wave-square">
+    The core AudioCraft EnCodec implementation. Trained natively inside AudioCraft using the `CompressionSolver`. Supports 24kHz and 32kHz.
+  </Card>
+  <Card title="HFEncodecCompressionModel" icon="code">
+    Thin wrapper around the Hugging Face `EncodecModel`. Enables using HF-hosted checkpoints (e.g. `facebook/encodec_24khz`) as a drop-in tokenizer.
+  </Card>
+  <Card title="DAC" icon="plug">
+    Wrapper around the Descript Audio Codec (DAC). Supports 44kHz. Requires `pip install descript-audio-codec`.
+  </Card>
+</CardGroup>
+
+## Supported sample rates and bandwidths
+
+| Model ID | Sample rate | Codebooks | Bandwidth |
+|---|---|---|---|
+| `facebook/encodec_24khz` | 24kHz | 2 / 4 / 8 | 1.5 / 3.0 / 6.0 kbps |
+| `facebook/encodec_32khz` | 32kHz | 4 | ~8 kbps |
+| `dac_24khz` | 24kHz | varies | — |
+| `dac_44khz` | 44kHz | varies | — |
+
+MusicGen uses `facebook/encodec_32khz` (32kHz, 4 codebooks at 50 Hz). AudioGen uses a 16kHz EnCodec variant trained for environmental sound.
+
+## Core API
+
+### `CompressionModel.get_pretrained`
+
+```python
+@staticmethod
+def get_pretrained(name: str, device: Union[torch.device, str] = 'cpu') -> CompressionModel
+```
+
+Load a pretrained compression model. Accepts the following identifiers:
+
+- `"dac_44khz"` or `"dac_24khz"` — loads from the DAC library
+- `"facebook/encodec_24khz"` or `"facebook/encodec_32khz"` — loads from Hugging Face
+- A filesystem path to an exported AudioCraft checkpoint
+
+```python
+from audiocraft.models import CompressionModel
+
+# Load the 32kHz EnCodec used by MusicGen
+model = CompressionModel.get_pretrained('facebook/encodec_32khz')
+
+# Load a DAC model (requires pip install descript-audio-codec)
+model = CompressionModel.get_pretrained('dac_44khz')
+```
+
+### `encode`
+
+```python
+def encode(x: torch.Tensor) -> Tuple[torch.Tensor, Optional[torch.Tensor]]
+```
+
+Encode a waveform into discrete token codes.
+
+**Input:** `x` — float tensor of shape `[B, C, T]` where B is batch size, C is channels, T is time samples.
+
+**Returns:** A tuple `(codes, scale)` where:
+- `codes` — integer tensor of shape `[B, K, T']` with K = number of active codebooks and T' = number of frames
+- `scale` — float tensor for audio renormalization (may be `None` if renormalization is disabled)
+
+### `decode`
+
+```python
+def decode(codes: torch.Tensor, scale: Optional[torch.Tensor] = None) -> torch.Tensor
+```
+
+Decode discrete codes back to a waveform.
+
+**Input:** `codes` — integer tensor of shape `[B, K, T']`
+
+**Returns:** float tensor of shape `[B, C, T]`
+
+### `decode_latent`
+
+```python
+def decode_latent(codes: torch.Tensor) -> torch.Tensor
+```
+
+Decode from discrete codes to the continuous latent space (before the decoder), without running the full waveform decoder. Used internally by [MultiBandDiffusion](/models/multiband-diffusion).
+
+### `set_num_codebooks`
+
+```python
+def set_num_codebooks(n: int)
+```
+
+Set the active number of codebooks used during encoding. This controls the effective bandwidth. For `facebook/encodec_24khz`, valid values are 2, 4, or 8 (corresponding to 1.5, 3.0, and 6.0 kbps).
+
+## Code examples
+
+<CodeGroup>
+
+```python encode-decode roundtrip
+from audiocraft.models import CompressionModel
+import torchaudio
+
+model = CompressionModel.get_pretrained('facebook/encodec_32khz', device='cuda')
+model.eval()
+
+wav, sr = torchaudio.load('audio.wav')
+wav = wav.unsqueeze(0).to('cuda')  # [1, C, T]
+
+# Encode to discrete codes
+codes, scale = model.encode(wav)      # codes: [1, 4, T']
+
+# Decode back to waveform
+reconstructed = model.decode(codes, scale)  # [1, C, T]
+```
+
+```python load-from-solver
+from audiocraft.solvers import CompressionSolver
+
+# Load from a training checkpoint signature
+model = CompressionSolver.model_from_checkpoint('//sig/SIG')
+
+# Load from HF pretrained
+model = CompressionSolver.model_from_checkpoint('//pretrained/facebook/encodec_32khz')
+
+# Load from a custom checkpoint path
+model = CompressionSolver.model_from_checkpoint('/my_checkpoints/foo/bar/checkpoint.th')
+```
+
+```python export-model
+from audiocraft.utils import export
+from audiocraft import train
+
+# Export a trained EnCodec checkpoint to a compact format
+xp = train.main.get_xp_from_sig('SIG')
+export.export_encodec(
+    xp.folder / 'checkpoint.th',
+    '/checkpoints/my_audio_lm/compression_state_dict.bin'
+)
+
+# Reload the exported model
+from audiocraft.models import CompressionModel
+model = CompressionModel.get_pretrained('/checkpoints/my_audio_lm/compression_state_dict.bin')
+```
+
+</CodeGroup>
+
+## Bandwidth and codebook configuration
+
+```python
+from audiocraft.models import CompressionModel
+
+model = CompressionModel.get_pretrained('facebook/encodec_24khz')
+
+# Inspect available codebook counts
+print(model.total_codebooks)   # maximum codebooks
+
+# Set bandwidth by changing codebook count
+model.set_num_codebooks(2)   # 1.5 kbps
+model.set_num_codebooks(4)   # 3.0 kbps
+model.set_num_codebooks(8)   # 6.0 kbps
+```
+
+## Role as tokenizer backbone
+
+MusicGen, AudioGen, and MAGNeT all encode training audio into discrete token sequences using a frozen EnCodec model. The language model then learns a distribution over these token sequences. At inference time, the LM generates token sequences that are decoded back to audio by EnCodec. This means:
+
+- The **quality ceiling** of generated audio is bounded by EnCodec's reconstruction fidelity.
+- The **frame rate** of the token sequence (50 Hz for the 32kHz model) determines how many autoregressive steps are needed per second of audio.
+- Swapping the tokenizer (e.g. to DAC) changes the vocabulary size and number of codebooks, requiring corresponding changes to the LM configuration.
+
+<Tip>
+  To use your own trained EnCodec as a tokenizer for MusicGen, export it with `audiocraft.utils.export.export_encodec` and point MusicGen's `compression_model_checkpoint` config key at the exported path.
+</Tip>

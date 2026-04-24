@@ -1,0 +1,183 @@
+---
+title: 'AudioSeal: Proactive Localized Audio Watermark Model'
+description: 'Embed and detect imperceptible watermarks in audio with AudioSeal, a joint generator-detector model robust to common audio editing operations.'
+---
+
+AudioSeal is a proactive localized audio watermarking system designed to identify AI-generated or cloned speech and audio at the fragment level. Unlike traditional watermarking methods that mark entire recordings, AudioSeal can detect watermarked segments within longer audio files — even after editing, splicing, or transcoding. The system jointly trains a generator that imperceptibly embeds a watermark into audio and a detector that identifies watermarked regions and decodes the embedded message, offering both detection capability and optional n-bit message encoding.
+
+AudioSeal is implemented in AudioCraft as a wrapper (`AudioSeal`) around the upstream `audioseal` library maintained in the separate [AudioSeal repository](https://github.com/facebookresearch/audioseal).
+
+## Installation
+
+AudioSeal requires the `[wm]` extras group and FFmpeg for AAC augmentation during training.
+
+<Steps>
+  <Step title="Install AudioCraft with watermarking extras">
+    ```bash
+    pip install 'audiocraft[wm]'
+    ```
+
+    Or, if working from source:
+
+    ```bash
+    pip install -e '.[wm]'
+    ```
+  </Step>
+  <Step title="Install FFmpeg">
+    FFmpeg is required for AAC augmentation in the training pipeline. Install it via your system package manager:
+
+    ```bash
+    # Ubuntu / Debian
+    sudo apt install ffmpeg
+
+    # macOS with Homebrew
+    brew install ffmpeg
+    ```
+  </Step>
+  <Step title="(Optional) Install audioseal directly">
+    You can also install the upstream `audioseal` package independently:
+
+    ```bash
+    pip install audioseal
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  AudioSeal requires AudioCraft version `1.4.0a1` or later. If you have an older installation, upgrade with `pip install --upgrade audiocraft`.
+</Warning>
+
+## Core concepts
+
+AudioSeal introduces two jointly trained components:
+
+<CardGroup cols={2}>
+  <Card title="Generator" icon="pen-nib">
+    Takes an audio waveform and an optional n-bit message as input. Outputs an imperceptible watermark signal that is added to the original audio. The watermark is designed to survive common transformations.
+  </Card>
+  <Card title="Detector" icon="magnifying-glass">
+    Takes any audio waveform and returns per-frame detection scores along with decoded message bits. Enables localized detection in longer recordings, not just binary classification of the full clip.
+  </Card>
+</CardGroup>
+
+## API reference
+
+### `AudioSeal.get_pretrained`
+
+```python
+@staticmethod
+def get_pretrained(name: str = "base", device=None) -> WMModel
+```
+
+Load a pretrained AudioSeal model from `facebook/audioseal` on Hugging Face. CUDA is used automatically when available. The `name` parameter selects the model variant (`"base"` by default).
+
+### `get_watermark`
+
+```python
+def get_watermark(
+    x: torch.Tensor,
+    message: Optional[torch.Tensor] = None,
+    sample_rate: int = 16_000,
+) -> torch.Tensor
+```
+
+Compute the watermark signal for the given audio tensor. The watermark can be added to the original audio to embed it.
+
+**Input:** `x` — audio tensor of shape `[B, 1, T]`; `message` — optional binary message tensor of shape `[B, nbits]`. If `None`, a random message is generated.
+
+**Returns:** watermark signal tensor of the same shape as `x`.
+
+### `detect_watermark`
+
+```python
+def detect_watermark(x: torch.Tensor) -> torch.Tensor
+```
+
+Detect watermarks in an audio signal and decode the embedded message.
+
+**Input:** `x` — audio tensor of shape `[B, T]` (batch × frames)
+
+**Returns:** tensor of shape `[B, 2 + nbits, T]` where:
+- `[:, :2, :]` — detection probabilities (softmax applied), indicating watermarked vs. not watermarked per frame
+- `[:, 2:, :]` — decoded message bit probabilities per frame
+
+### `forward` (embedding watermark)
+
+```python
+def forward(
+    x: torch.Tensor,
+    message: Optional[torch.Tensor] = None,
+    sample_rate: int = 16_000,
+    alpha: float = 1.0,
+) -> torch.Tensor
+```
+
+Apply the watermark to audio. Returns `x + alpha * watermark`. `alpha` controls the watermark strength (default `1.0`).
+
+## Usage example
+
+<CodeGroup>
+
+```python embed-watermark
+from audiocraft.models.watermark import AudioSeal
+import torch
+import torchaudio
+
+# Load pretrained model
+model = AudioSeal.get_pretrained("base", device="cuda")
+
+# Load audio (must be 16kHz mono)
+wav, sr = torchaudio.load("speech.wav")
+wav = wav.unsqueeze(0).to("cuda")  # [1, 1, T]
+
+# Embed watermark with optional binary message
+message = torch.randint(0, 2, (1, 16), device="cuda")  # 16-bit message
+watermarked = model(wav, message=message, sample_rate=16_000)
+
+torchaudio.save("watermarked.wav", watermarked.squeeze(0).cpu(), 16_000)
+```
+
+```python detect-watermark
+from audiocraft.models.watermark import AudioSeal
+import torchaudio
+
+model = AudioSeal.get_pretrained("base", device="cuda")
+
+# Load (possibly edited) audio
+wav, sr = torchaudio.load("watermarked.wav")
+wav = wav.to("cuda")  # [1, T]
+
+# Detect watermark and decode message
+result = model.detect_watermark(wav)
+
+# result shape: [B, 2+nbits, T]
+detection_probs = result[:, :2, :]   # [B, 2, T] — detection per frame
+message_bits = result[:, 2:, :]      # [B, nbits, T] — message bits per frame
+
+# Aggregate detection score across frames
+watermark_score = detection_probs[:, 1, :].mean(dim=-1)
+print(f"Watermark detection score: {watermark_score.item():.3f}")
+```
+
+</CodeGroup>
+
+## Training
+
+The `WatermarkSolver` in AudioCraft implements AudioSeal's training pipeline. It jointly optimizes the generator (`audioseal.AudioSealWM`) and detector (`audioseal.AudioSealDetector`) using a robustness recipe that includes AAC augmentation.
+
+```bash
+# Train using the robustness recipe with example data
+dora run solver=watermark/robustness dset=audio/example
+
+# Override sample rate
+dora run solver=watermark/robustness dset=audio/example sample_rate=24000
+
+# Debug mode
+python3 -m pdb -c c -m dora run solver=watermark/robustness dset=audio/example
+```
+
+The training configuration is defined in [`config/solver/watermark/robustness.yaml`](https://github.com/facebookresearch/audiocraft/blob/main/config/solver/watermark/robustness.yaml). Example data is provided in the `datasets/` directory with source definitions in `config/dset/audio/example.yaml`.
+
+<Note>
+  AudioSeal is designed for 16kHz mono audio. When applying watermarks to audio at other sample rates, resample to 16kHz first. The `sample_rate` parameter in `get_watermark` and `forward` is passed to the underlying generator and must match the actual sample rate of the input tensor.
+</Note>

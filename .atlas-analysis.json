@@ -1,0 +1,83 @@
+{
+  "projectType": "ai-ml",
+  "projectName": "AudioCraft",
+  "projectDescription": "A PyTorch library for deep learning research on audio generation, featuring state-of-the-art models for text-to-music, text-to-sound, audio compression, and watermarking.",
+  "theme": "palm",
+  "primaryColor": "#848c8e",
+  "lightColor": "#11161e",
+  "darkColor": "#cfd0d2",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Models",
+            "pages": [
+              "models/musicgen",
+              "models/audiogen",
+              "models/encodec",
+              "models/magnet",
+              "models/multiband-diffusion",
+              "models/audioseal",
+              "models/jasco"
+            ]
+          },
+          {
+            "group": "Training",
+            "pages": [
+              "training/overview",
+              "training/datasets",
+              "training/conditioning",
+              "training/evaluation"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/api",
+              "reference/changelog",
+              "reference/faq"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "MusicGen: text-to-music generation with textual and melodic conditioning",
+    "AudioGen: text-to-sound/audio generation",
+    "EnCodec: high-fidelity neural audio codec and tokenizer",
+    "MAGNeT: non-autoregressive masked audio generation",
+    "Multi Band Diffusion: diffusion-based EnCodec-compatible decoder",
+    "AudioSeal: proactive localized audio watermarking",
+    "JASCO: temporally controlled text-to-music with chord/melody/drum conditioning",
+    "Modular conditioning system supporting text, waveform, and joint embeddings",
+    "Research-friendly training pipelines built on PyTorch, Flashy, and Dora"
+  ],
+  "publicApiSurface": [
+    "audiocraft.models.MusicGen.get_pretrained()",
+    "audiocraft.models.AudioGen.get_pretrained()",
+    "audiocraft.models.EncodecModel",
+    "audiocraft.models.MAGNeT.get_pretrained()",
+    "audiocraft.models.MultiBandDiffusion",
+    "audiocraft.models.JASCO",
+    "audiocraft.models.WMModel",
+    "MusicGen.generate(descriptions)",
+    "MusicGen.generate_with_chroma(descriptions, melody, sr)",
+    "MusicGen.set_generation_params(duration, ...)",
+    "AudioGen.generate(descriptions)",
+    "audiocraft.data.audio.audio_write()",
+    "audiocraft.solvers.MusicGenSolver",
+    "audiocraft.solvers.CompressionSolver",
+    "audiocraft.train.main"
+  ]
+}

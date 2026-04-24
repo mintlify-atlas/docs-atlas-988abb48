@@ -1,0 +1,265 @@
+---
+title: "AudioCraft Conditioning System Architecture Guide"
+description: "How AudioCraft conditioning works: BaseConditioner, ConditionProvider, ConditionFuser, T5 text, chroma melody, and CLAP joint audio-text embeddings."
+---
+
+AudioCraft's language models can be conditioned on a wide variety of signals — text descriptions, reference audio, or embeddings that jointly represent both modalities. The conditioning system is designed to be modular: each conditioning signal is handled by a dedicated conditioner module, multiple conditioners are orchestrated by a `ConditionProvider`, and the resulting embeddings are injected into the language model by a `ConditionFuser`. This layered design makes it straightforward to add new types of conditioning without touching the model architecture.
+
+## Architecture Overview
+
+The conditioning pipeline has three main layers:
+
+<CardGroup cols={2}>
+  <Card title="BaseConditioner" icon="cube">
+    A `torch.nn.Module` that converts raw metadata (text, waveform, or embeddings) into a dense tensor of shape `[B, T, D]` plus an attention mask. Each conditioner implements `tokenize()` and `forward()`.
+  </Card>
+  <Card title="ConditionProvider" icon="server">
+    Orchestrates all registered conditioners. Takes a list of `ConditioningAttributes` objects (one per batch item) and calls each conditioner's `tokenize()` then `forward()` to produce a dictionary of `(embedding, mask)` pairs.
+  </Card>
+  <Card title="ConditionFuser" icon="code-merge">
+    Takes the dictionary of processed embeddings from `ConditionProvider` and fuses them into the language model input sequence using one of four strategies: `prepend`, `sum`, `cross`, or `input_interpolate`.
+  </Card>
+  <Card title="ConditioningAttributes" icon="tags">
+    A dataclass carrying all metadata for one audio segment. Has separate dictionaries for `text`, `wav`, `joint_embed`, and `symbolic` attributes. Produced by dataset classes implementing `SegmentWithAttributes`.
+  </Card>
+</CardGroup>
+
+---
+
+## Core Concepts
+
+### BaseConditioner: `tokenize()` and `forward()`
+
+All conditioners inherit from `BaseConditioner` and must implement two methods. The split between them is deliberate: `tokenize()` is called before GPU computation begins to avoid CUDA synchronization points, while `forward()` performs the actual embedding computation.
+
+```python
+class BaseConditioner(nn.Module):
+    def __init__(self, dim: int, output_dim: int):
+        super().__init__()
+        self.dim = dim
+        self.output_dim = output_dim
+        # Projects internal dim to a uniform output_dim shared by all conditioners
+        if self.output_dim > -1:
+            self.output_proj = nn.Linear(dim, output_dim)
+
+    def tokenize(self, *args, **kwargs):
+        """Preprocessing step: BPE tokenization, GPU transfer, cache lookup.
+        The returned value is passed directly to forward().
+        """
+        raise NotImplementedError()
+
+    def forward(self, inputs) -> ConditionType:
+        """Core computation: returns (embedding, mask).
+        embedding shape: [B, T, D]
+        mask shape:      [B, T]
+        """
+        raise NotImplementedError()
+```
+
+### ConditioningAttributes: From Metadata to Conditions
+
+`ConditioningAttributes` is the dataclass that carries all conditioning signals for a single audio segment. It is produced by dataset classes (e.g., `MusicDataset`) via the `to_condition_attributes()` method on `SegmentWithAttributes`:
+
+```python
+@dataclass
+class ConditioningAttributes:
+    text:         Dict[str, Optional[str]]       # e.g., {"description": "upbeat jazz"}
+    wav:          Dict[str, WavCondition]         # e.g., {"self_wav": WavCondition(...)}
+    joint_embed:  Dict[str, JointEmbedCondition]  # e.g., {"clap": JointEmbedCondition(...)}
+    symbolic:     Dict[str, SymbolicCondition]    # e.g., {"chords": SymbolicCondition(...)}
+```
+
+### ConditionProvider: Batching and Two-Phase Processing
+
+`ConditionProvider` holds a dictionary of named conditioners and processes a batch of `ConditioningAttributes` in two phases to avoid synchronization:
+
+```python
+# Phase 1 — called before CUDA work starts
+tokenized = model.condition_provider.tokenize(attributes)
+
+# Phase 2 — dense embedding computation
+condition_tensors = model.condition_provider(tokenized)
+# condition_tensors: {"description": (Tensor[B, T, D], Tensor[B, T]), ...}
+```
+
+Inside `MusicGenSolver.run_step`, this pattern is used exactly as shown above (see `audiocraft/solvers/musicgen.py:318`).
+
+### ConditionFuser: Injecting Embeddings into the LM
+
+Once all conditions are dense embeddings, `ConditionFuser` combines them with the language model's input token sequence. The fusing strategy is specified per condition:
+
+```python
+# Example fuse2cond configuration
+fuse2cond = {
+    "prepend":          ["description"],   # Prepend embedding tokens before audio tokens
+    "cross":            ["description"],   # Use in cross-attention
+    "sum":              ["genre"],         # Add to each input token embedding
+    "input_interpolate": ["melody"],       # Interpolate to match input length
+}
+```
+
+The five supported strategies (from `ConditionFuser.FUSING_METHODS`) are: `sum`, `prepend`, `cross`, `ignore`, and `input_interpolate`.
+
+---
+
+## Available Conditioners
+
+### Text Conditioners
+
+All text conditioners inherit from `TextConditioner`. AudioCraft provides two implementations:
+
+<AccordionGroup>
+  <Accordion title="LUTConditioner — Lookup Table (for categorical labels)">
+    The `LUTConditioner` maps text tokens to learned embeddings via a lookup table. It uses either a whitespace tokenizer (splits on spaces, normalizes via spaCy) or a no-op tokenizer (treats the entire string as a single token). Best for simple categorical attributes like genre or artist:
+
+    ```python
+    # Example: genre conditioner with 256 bins
+    # conditioner:
+    #   genre:
+    #     model: lut
+    #     lut:
+    #       n_bins: 256
+    #       tokenizer: noop   # treat "Hip-hop" as one token
+    ```
+
+    The `noop` tokenizer is useful for labels like `"Jeff Buckley"` that should map to a single index, while `whitespace` splits into individual words.
+  </Accordion>
+  <Accordion title="T5Conditioner — Pretrained Language Model (for free-form text)">
+    `T5Conditioner` uses a pretrained T5 encoder (frozen or fine-tuned) from HuggingFace to extract contextualized text embeddings. This is the conditioner used by MusicGen for the `description` attribute:
+
+    ```python
+    # Supported T5 model names
+    MODELS = [
+        "t5-small", "t5-base", "t5-large", "t5-3b", "t5-11b",
+        "google/flan-t5-small", "google/flan-t5-base", "google/flan-t5-large",
+        "google/flan-t5-xl", "google/flan-t5-xxl",
+    ]
+    ```
+
+    The `tokenize()` method calls the T5 BPE tokenizer (a synchronization point) and transfers tokens to GPU. The `forward()` method runs the T5 encoder and projects the output to `output_dim` via a linear layer.
+
+    Configuration example (from `config/solver/musicgen/debug.yaml`):
+
+    ```yaml
+    conditioners:
+      description:
+        model: t5
+        t5:
+          name: t5-small
+          finetune: false   # freeze T5 weights
+    ```
+  </Accordion>
+</AccordionGroup>
+
+### Waveform Conditioners
+
+All waveform conditioners inherit from `WaveformConditioner`. They take a `WavCondition` (a `NamedTuple` carrying the waveform tensor, its length, sample rate, and path) and return a dense embedding.
+
+#### ChromaStemConditioner (Melody Conditioning for MusicGen)
+
+`ChromaStemConditioner` implements the melody conditioning used by MusicGen. The pipeline is:
+
+<Steps>
+  <Step title="Source separation with Demucs">
+    A pretrained [htdemucs](https://github.com/facebookresearch/demucs) model separates the input waveform into stems. Only the **vocals** and **other** stems are kept (drums and bass are discarded), since those stems contain the melodic content.
+  </Step>
+  <Step title="Chroma extraction">
+    The mixed melody stems are passed through a `ChromaExtractor` that computes chromagram bins from a short-time Fourier transform. The output is a sequence of 12-bin chroma frames.
+  </Step>
+  <Step title="Length normalization">
+    During evaluation, the chroma sequence is padded or truncated to match the training duration (`match_len_on_eval=True`). During training, the mask is used to ignore padding positions.
+  </Step>
+</Steps>
+
+```python
+# ChromaStemConditioner key parameters
+ChromaStemConditioner(
+    output_dim=...,       # Projected output dimension
+    sample_rate=32000,    # Must match the model sample rate
+    n_chroma=12,          # Number of chroma bins
+    radix2_exp=14,        # STFT window size = 2^14
+    duration=30.0,        # Training segment duration in seconds
+    cache_path=None,      # Optional path to cache precomputed chromas
+)
+```
+
+<Tip>
+Chroma computation is expensive because it requires running Demucs. Enable caching by providing a `cache_path` to `ChromaStemConditioner`. Precompute the cache by running a dummy training job — see `audiocraft/grids/musicgen/musicgen_melody_32khz.py` for an example grid.
+</Tip>
+
+### Joint Embedding Conditioners (Text + Audio in Shared Latent Space)
+
+`JointEmbeddingConditioner` and its concrete implementation `CLAPEmbeddingConditioner` project both text and audio into a shared embedding space using a pretrained [CLAP](https://github.com/LAION-AI/CLAP) model.
+
+During training, the conditioner randomly draws from either the audio embedding or the text embedding with probability `text_p`. This teaches the model to respond to both modalities interchangeably:
+
+```python
+def _get_embed(self, x: JointEmbedCondition):
+    use_text_embed = random.random() < self.text_p
+    if self.training and not use_text_embed:
+        embed = self._get_wav_embedding(x)   # from audio
+    else:
+        embed = self._get_text_embedding(x)  # from text
+```
+
+For long audio, CLAP embeddings are computed on sliding windows of `clap_max_frames` length with `clap_stride` stride, then averaged. Like the `ChromaStemConditioner`, CLAP also supports caching for both audio and text embeddings.
+
+---
+
+## Classifier Free Guidance and Attribute Dropout
+
+AudioCraft includes two dropout mechanisms applied to `ConditioningAttributes` before tokenization:
+
+<CardGroup cols={2}>
+  <Card title="ClassifierFreeGuidanceDropout" icon="circle-minus">
+    Drops **all** conditioning attributes with probability `p`. Enables classifier-free guidance at inference time: run the model twice (once conditioned, once unconditioned) and combine the logits.
+  </Card>
+  <Card title="AttributeDropout" icon="filter">
+    Drops **individual** attributes with per-attribute probability. Allows the model to generate without requiring all conditioning signals simultaneously — for example, generating without a genre label when one is not available.
+  </Card>
+</CardGroup>
+
+```python
+# In MusicGenSolver._prepare_tokens_and_attributes:
+attributes = [info.to_condition_attributes() for info in infos]
+attributes = self.model.cfg_dropout(attributes)   # CFG dropout
+attributes = self.model.att_dropout(attributes)   # attribute dropout
+tokenized = self.model.condition_provider.tokenize(attributes)
+```
+
+---
+
+## Extending with Custom Conditioners
+
+To add a new type of conditioning, implement a subclass of `BaseConditioner`:
+
+```python
+from audiocraft.modules.conditioners import BaseConditioner, ConditionType
+import torch
+import typing as tp
+
+class MyCustomConditioner(BaseConditioner):
+    def __init__(self, dim: int, output_dim: int):
+        super().__init__(dim, output_dim)
+        # Initialize your model/encoder here
+
+    def tokenize(self, x: tp.List[tp.Optional[str]]) -> tp.Any:
+        # Perform any CPU-side preprocessing, tokenization,
+        # or GPU transfers before the main computation loop.
+        # The returned value will be passed directly to forward().
+        return x
+
+    def forward(self, inputs: tp.Any) -> ConditionType:
+        # Compute the conditioning embedding.
+        # Must return: (embedding [B, T, D], mask [B, T])
+        embeddings = ...  # your embedding computation
+        mask = ...        # boolean or int mask, shape [B, T]
+        embeddings = self.output_proj(embeddings)
+        return embeddings, mask
+```
+
+Then register your conditioner in the `ConditioningProvider` dictionary and add it to the `ConditionFuser` configuration in your solver's YAML. The dataset metadata class must also populate the corresponding key in `ConditioningAttributes` by implementing `to_condition_attributes()`.
+
+<Warning>
+Avoid CUDA synchronization points inside `tokenize()`. Operations that transfer data to/from GPU or call blocking CUDA primitives should happen either entirely in `tokenize()` before the main loop or in `forward()` where synchronization is expected. Placing synchronization points incorrectly causes significant throughput degradation in distributed training.
+</Warning>

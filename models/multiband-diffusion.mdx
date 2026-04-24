@@ -1,0 +1,177 @@
+---
+title: 'MultiBandDiffusion: Diffusion-Based Audio Token Decoder'
+description: "Use MultiBandDiffusion as a diffusion-based alternative to EnCodec's GAN decoder, reducing artifacts when decoding tokens produced by MusicGen."
+---
+
+MultiBandDiffusion is a collection of diffusion models that serve as an alternative decoder for [EnCodec](/models/encodec) discrete tokens. Instead of using EnCodec's standard adversarial GAN decoder, MultiBandDiffusion takes the same discrete token sequences produced by [MusicGen](/models/musicgen) (or any EnCodec-based model) and reconstructs waveform audio through a diffusion process operating across multiple frequency bands. This approach can reduce the characteristic artifacts introduced by adversarial decoders — such as metallic tones or unnatural transients — at the cost of increased inference time.
+
+Two pretrained configurations are provided: one optimized for MusicGen's 32kHz tokens, and one for general EnCodec compression at 24kHz with three selectable bandwidths (1.5, 3.0, and 6.0 kbps).
+
+## Quick start
+
+<Steps>
+  <Step title="Install AudioCraft">
+    ```bash
+    pip install audiocraft
+    ```
+  </Step>
+  <Step title="Load MusicGen and MultiBandDiffusion">
+    ```python
+    from audiocraft.models import MusicGen, MultiBandDiffusion
+
+    model = MusicGen.get_pretrained('facebook/musicgen-melody')
+    mbd = MultiBandDiffusion.get_mbd_musicgen()
+    ```
+  </Step>
+  <Step title="Generate tokens and decode with diffusion">
+    ```python
+    from audiocraft.models import MusicGen, MultiBandDiffusion
+    from audiocraft.data.audio import audio_write
+
+    model = MusicGen.get_pretrained('facebook/musicgen-melody')
+    mbd = MultiBandDiffusion.get_mbd_musicgen()
+    model.set_generation_params(duration=8)
+
+    # Generate tokens alongside standard audio
+    descriptions = ['happy rock', 'energetic EDM', 'sad jazz']
+    wav, tokens = model.generate(descriptions, return_tokens=True)
+    wav_diffusion = mbd.tokens_to_wav(tokens)
+
+    for idx, one_wav in enumerate(wav):
+        audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+        audio_write(f'{idx}_diffusion', wav_diffusion[idx].cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+    ```
+  </Step>
+</Steps>
+
+## API reference
+
+### `MultiBandDiffusion.get_mbd_musicgen`
+
+```python
+@staticmethod
+def get_mbd_musicgen(device=None) -> MultiBandDiffusion
+```
+
+Load the diffusion models trained specifically for MusicGen's 32kHz EnCodec token space (`facebook/multiband-diffusion`, file `mbd_musicgen_32khz.th`). This is the primary entry point when using MultiBandDiffusion alongside MusicGen.
+
+### `MultiBandDiffusion.get_mbd_24khz`
+
+```python
+@staticmethod
+def get_mbd_24khz(
+    bw: float = 3.0,
+    device: Optional[Union[torch.device, str]] = None,
+    n_q: Optional[int] = None,
+) -> MultiBandDiffusion
+```
+
+Load diffusion models for the 24kHz EnCodec, intended for audio compression comparisons. 
+
+<ParamField path="body.bw" type="number" default="3.0">
+  Bandwidth in kbps. Must be one of `1.5`, `3.0`, or `6.0`. Determines how many codebooks are used.
+</ParamField>
+
+<ParamField path="body.n_q" type="number">
+  Optional explicit number of quantizers: `2` (1.5 kbps), `4` (3.0 kbps), or `8` (6.0 kbps). Must be consistent with `bw`.
+</ParamField>
+
+### `tokens_to_wav`
+
+```python
+def tokens_to_wav(tokens: torch.Tensor, n_bands: int = 32) -> torch.Tensor
+```
+
+Decode discrete EnCodec token codes to a waveform using the diffusion process. An EQ-matching step is applied post-diffusion to align the spectral balance with the standard EnCodec output.
+
+**Input:** `tokens` — integer tensor of shape `[B, K, T]`
+
+**Returns:** float waveform tensor of shape `[B, C, T]`
+
+### `regenerate`
+
+```python
+def regenerate(wav: torch.Tensor, sample_rate: int) -> torch.Tensor
+```
+
+Compress and decompress a waveform end-to-end through EnCodec encoding followed by diffusion decoding. Useful for evaluating codec quality independently of a generative model.
+
+### `generate`
+
+```python
+def generate(
+    emb: torch.Tensor,
+    size: Optional[torch.Size] = None,
+    step_list: Optional[List[int]] = None,
+) -> torch.Tensor
+```
+
+Generate a waveform from continuous EnCodec latent embeddings. `size` defaults to the expected output size based on the codec's upsampling ratio. `step_list` controls the Markov chain steps for each diffusion band (defaults to 50 linearly spaced steps).
+
+### `get_condition`
+
+```python
+@torch.no_grad()
+def get_condition(wav: torch.Tensor, sample_rate: int) -> torch.Tensor
+```
+
+Extract EnCodec latent embeddings from a waveform. The input is resampled if its sample rate does not match the codec's expected rate.
+
+## Full MusicGen integration example
+
+```python
+import torchaudio
+from audiocraft.models import MusicGen, MultiBandDiffusion
+from audiocraft.data.audio import audio_write
+
+model = MusicGen.get_pretrained('facebook/musicgen-melody')
+mbd = MultiBandDiffusion.get_mbd_musicgen()
+model.set_generation_params(duration=8)
+
+# Unconditional generation
+wav, tokens = model.generate_unconditional(4, return_tokens=True)
+wav_diffusion = mbd.tokens_to_wav(tokens)
+
+# Text-conditioned generation
+descriptions = ['happy rock', 'energetic EDM', 'sad jazz']
+wav, tokens = model.generate(descriptions, return_tokens=True)
+wav_diffusion = mbd.tokens_to_wav(tokens)
+
+# Melody-conditioned generation
+melody, sr = torchaudio.load('./assets/bach.mp3')
+wav, tokens = model.generate_with_chroma(descriptions, melody[None].expand(3, -1, -1), sr, return_tokens=True)
+wav_diffusion = mbd.tokens_to_wav(tokens)
+
+for idx, one_wav in enumerate(wav):
+    audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+    audio_write(f'{idx}_diffusion', wav_diffusion[idx].cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+```
+
+## EnCodec compression comparison example
+
+```python
+import torch
+from audiocraft.models import MultiBandDiffusion
+from encodec import EncodecModel
+from audiocraft.data.audio import audio_read, audio_write
+
+bandwidth = 3.0  # 1.5, 3.0, or 6.0
+mbd = MultiBandDiffusion.get_mbd_24khz(bw=bandwidth)
+encodec = EncodecModel.encodec_model_24khz()
+
+wav, sr = audio_read('audio.wav')
+with torch.no_grad():
+    compressed_encodec = encodec(wav)
+    compressed_diffusion = mbd.regenerate(wav, sample_rate=sr)
+
+audio_write('sample_encodec', compressed_encodec.squeeze(0).cpu(), mbd.sample_rate, strategy="loudness", loudness_compressor=True)
+audio_write('sample_diffusion', compressed_diffusion.squeeze(0).cpu(), mbd.sample_rate, strategy="loudness", loudness_compressor=True)
+```
+
+<Note>
+  The MusicGen Gradio demo (`python -m demos.musicgen_app --share`) includes a toggle to switch between the standard EnCodec decoder and MultiBandDiffusion, making it easy to compare both outputs interactively.
+</Note>
+
+<Warning>
+  MultiBandDiffusion increases inference time compared to direct EnCodec decoding. The diffusion process runs 50 steps by default across 4 frequency bands, which is computationally heavier than the single-pass GAN decoder.
+</Warning>

@@ -1,0 +1,262 @@
+---
+title: 'JASCO: Temporally Controlled Text-to-Music Generation'
+description: 'Generate temporally controlled music from text, chords, drum tracks, and melody using JASCO, a Flow Matching model with fine-grained local conditioning.'
+---
+
+JASCO (Joint Audio and Symbolic Conditioning for Temporally Controlled Text-to-Music Generation) is a text-to-music model that gives you precise control over the temporal structure of generated music. While [MusicGen](/models/musicgen) can be guided by a melody reference at the global level, JASCO accepts fine-grained local conditioning in the form of chord progressions, drum tracks, and melody salience matrices — each specifying what should happen at particular timestamps within the generated clip.
+
+JASCO is built on the Flow Matching generative paradigm (rather than autoregressive or masked generation) and uses a novel multi-source conditioning method. It generates 10-second music clips at 32kHz using a frozen [EnCodec](/models/encodec) model as the audio backbone. JASCO was trained on approximately 16,000 hours of licensed music.
+
+## Pretrained models
+
+<CardGroup cols={2}>
+  <Card title="jasco-chords-drums-400M" icon="microchip">
+    **400M parameters.** Text + chords + drums conditioning. Generates 10-second samples.
+  </Card>
+  <Card title="jasco-chords-drums-1B" icon="microchip">
+    **1B parameters.** Text + chords + drums conditioning. Generates 10-second samples.
+  </Card>
+  <Card title="jasco-chords-drums-melody-400M" icon="music">
+    **400M parameters.** Text + chords + drums + melody conditioning. Generates 10-second samples.
+  </Card>
+  <Card title="jasco-chords-drums-melody-1B" icon="music">
+    **1B parameters.** Text + chords + drums + melody conditioning. Generates 10-second samples.
+  </Card>
+</CardGroup>
+
+## Installation
+
+JASCO requires the `chord_extractor` tool from NNLS-Chroma for chord extraction from audio.
+
+<Steps>
+  <Step title="Install AudioCraft">
+    ```bash
+    pip install audiocraft
+    ```
+  </Step>
+  <Step title="Install chord extractor">
+    Download and install chord_extractor from [NNLS-Chroma source](http://www.isophonics.net/nnls-chroma). This is required for extracting chords from audio files during data preprocessing.
+  </Step>
+  <Step title="Obtain the chord mapping file">
+    The pretrained models require a `chord_to_index_mapping.pkl` file that maps chord names to vocabulary indices. This file is included in the AudioCraft repository under `assets/`:
+
+    ```bash
+    ls assets/chord_to_index_mapping.pkl
+    ```
+  </Step>
+</Steps>
+
+## Quick start
+
+<Steps>
+  <Step title="Load the model">
+    ```python
+    from audiocraft.models import JASCO
+
+    model = JASCO.get_pretrained(
+        'facebook/jasco-chords-drums-400M',
+        chords_mapping_path='../assets/chord_to_index_mapping.pkl'
+    )
+    ```
+  </Step>
+  <Step title="Configure generation parameters">
+    ```python
+    model.set_generation_params(
+        cfg_coef_all=5.0,
+        cfg_coef_txt=0.0
+    )
+    ```
+  </Step>
+  <Step title="Define prompt and chord progression, then generate">
+    ```python
+    from audiocraft.models import JASCO
+    from audiocraft.data.audio import audio_write
+
+    model = JASCO.get_pretrained('facebook/jasco-chords-drums-400M', chords_mapping_path='../assets/chord_to_index_mapping.pkl')
+
+    model.set_generation_params(
+        cfg_coef_all=5.0,
+        cfg_coef_txt=0.0
+    )
+
+    # set textual prompt
+    text = "Strings, woodwind, orchestral, symphony."
+
+    # define chord progression: (chord_name, start_time_in_seconds)
+    chords = [('C', 0.0), ('D', 2.0), ('F', 4.0), ('Ab', 6.0), ('Bb', 7.0), ('C', 8.0)]
+
+    # run inference
+    output = model.generate_music(descriptions=[text], chords=chords, progress=True)
+
+    audio_write('output', output.cpu().squeeze(0), model.sample_rate, strategy="loudness", loudness_compressor=True)
+    ```
+  </Step>
+</Steps>
+
+## API reference
+
+### `JASCO.get_pretrained`
+
+```python
+@staticmethod
+def get_pretrained(
+    name: str = 'facebook/jasco-chords-drums-400M',
+    device=None,
+    chords_mapping_path: str = 'assets/chord_to_index_mapping.pkl',
+) -> JASCO
+```
+
+Load a pretrained JASCO model by Hugging Face Hub name or local checkpoint path. The `chords_mapping_path` must point to the chord vocabulary pickle file included in the `assets/` directory of the AudioCraft repository.
+
+### `set_generation_params`
+
+```python
+def set_generation_params(
+    cfg_coef_all: float = 5.0,
+    cfg_coef_txt: float = 0.0,
+    **kwargs,
+)
+```
+
+JASCO uses multi-source classifier-free guidance with separate coefficients for the full condition set and the text condition alone.
+
+<ParamField path="body.cfg_coef_all" type="number" default="5.0">
+  Guidance coefficient applied to the full set of conditions (text + chords + drums + melody). Controls how strongly all conditioning signals are followed.
+</ParamField>
+
+<ParamField path="body.cfg_coef_txt" type="number" default="0.0">
+  Additional guidance coefficient applied specifically to the text condition, allowing independent control over text versus symbolic condition adherence.
+</ParamField>
+
+### `generate_music`
+
+```python
+@torch.no_grad()
+def generate_music(
+    descriptions: List[str],
+    drums_wav: Optional[torch.Tensor] = None,
+    drums_sample_rate: int = 32000,
+    chords: Optional[List[Tuple[str, float]]] = None,
+    melody_salience_matrix: Optional[torch.Tensor] = None,
+    iopaint_wav: Optional[torch.Tensor] = None,
+    segment_duration: float = 10.0,
+    frame_rate: float = 50.0,
+    melody_bins: int = 53,
+    progress: bool = False,
+    return_latents: bool = False,
+) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]
+```
+
+Generate music conditioned on text and any combination of temporal controls.
+
+<ParamField path="body.descriptions" type="string[]" required>
+  List of text descriptions, one per sample in the batch.
+</ParamField>
+
+<ParamField path="body.chords" type="array">
+  Chord progression as a list of `(chord_name, start_time_seconds)` tuples. Example: `[("C", 0.0), ("F", 4.0), ("G", 6.0), ("C", 8.0)]`. Pass `None` to omit chord conditioning.
+</ParamField>
+
+<ParamField path="body.drums_wav" type="torch.Tensor">
+  Drum track waveform tensor of shape `[B, C, T]` or `[C, T]`. The audio is trimmed or padded to match the segment duration. Pass `None` to omit drum conditioning.
+</ParamField>
+
+<ParamField path="body.drums_sample_rate" type="number" default="32000">
+  Sample rate of the provided drum waveform. Resampling is applied automatically.
+</ParamField>
+
+<ParamField path="body.melody_salience_matrix" type="torch.Tensor">
+  Pre-computed melody salience matrix from the Deepsalience model. Shape `[melody_bins, T]`. Only valid for models that include melody conditioning (the `-melody-` variants). Pass `None` to omit.
+</ParamField>
+
+<ParamField path="body.progress" type="boolean" default="false">
+  Print ODE integration progress to stdout.
+</ParamField>
+
+### `generate`
+
+```python
+@torch.no_grad()
+def generate(
+    descriptions: List[str],
+    progress: bool = False,
+    return_latents: bool = False,
+) -> torch.Tensor
+```
+
+Text-only shortcut that calls `generate_music` with no temporal conditioning. Returns a waveform tensor of shape `[B, C, T]`.
+
+## Conditioning types
+
+<CardGroup cols={2}>
+  <Card title="Chord progression" icon="music">
+    Specify which chords play at which timestamps using a list of `(chord, start_time)` tuples. Chord names follow standard notation (e.g. `"C"`, `"Dm"`, `"F#m"`, `"Ab"`).
+  </Card>
+  <Card title="Drum track" icon="drum">
+    Provide a waveform containing drums. JASCO extracts conditioning features from the drum audio to guide the rhythmic content of the generated output.
+  </Card>
+  <Card title="Melody" icon="wave-square">
+    Supply a salience matrix from the Deepsalience model to guide the melodic contour. Only available on melody-capable model variants.
+  </Card>
+  <Card title="Text" icon="align-left">
+    Global text description applied to the full 10-second clip. Combined with local temporal conditioning through multi-source CFG.
+  </Card>
+</CardGroup>
+
+## Data preprocessing for training
+
+### Chord extraction
+
+<Steps>
+  <Step title="Prepare a file list">
+    Create a `.jsonl` file containing absolute paths to your audio files, one per line.
+  </Step>
+  <Step title="Extract chords">
+    ```bash
+    python scripts/chords/extract_chords.py \
+      --src_jsonl_file=<path to .jsonl> \
+      --target_output_dir=<output directory>
+    ```
+  </Step>
+  <Step title="Build chord vocabulary map">
+    ```bash
+    python scripts/chords/build_chord_map.py \
+      --chords_folder=<directory with parsed chords> \
+      --output_directory=<output directory>
+    ```
+  </Step>
+</Steps>
+
+<Note>
+  When evaluating against released models, pass `--path_to_pre_defined_map` to `extract_chords.py` and `build_chord_map.py` to use the predefined chord-to-index mapping from `assets/chord_to_index_mapping.pkl`. This ensures consistent vocabulary alignment with the pretrained checkpoints.
+</Note>
+
+### Melody extraction
+
+Melody conditioning uses the [Deepsalience](https://github.com/rabitt/ismir2017-deepsalience) model. A forked version with JASCO-specific scripts is required:
+
+```bash
+git clone git@github.com:lonzi/ismir2017-deepsalience.git forked_deepsalience_repo
+cd forked_deepsalience_repo
+conda create --name deep_salience python=3.7
+conda activate deep_salience
+pip install -r requirements.txt
+```
+
+After setup, generate salience maps for a directory of audio files:
+
+```bash
+# Create prediction jobs
+python predict/create_predict_saliency_cmds.py \
+  --src_dir=<audio directory> \
+  --out_dir=<output directory> \
+  --n_shards=<number of shards> \
+  --multithread
+
+# Submit to SLURM
+sbatch predict_saliency.sh
+```
+
+<Warning>
+  Current preprocessing scripts assume `.wav` format. Audio files in other formats may require conversion before running chord or melody extraction.
+</Warning>

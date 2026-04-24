@@ -1,0 +1,143 @@
+---
+title: 'AudioCraft Changelog: Version History and Release Notes'
+description: 'Full version history for the AudioCraft library, including new features, bug fixes, and backward-incompatible changes for every release since 0.0.1.'
+---
+
+This page documents every release of the AudioCraft library. Entries follow the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format. Backward-incompatible changes are marked prominently — if you maintain trained models or custom training pipelines, review those sections carefully before upgrading.
+
+---
+
+## [1.4.0a2] — 2025-01-14
+
+Training and inference code for [JASCO](https://arxiv.org/abs/2406.10970) (Joint Audio and Symbolic Conditioning for Temporally Controlled Text-to-Music Generation) is now included, along with pretrained Hugging Face checkpoints.
+
+### Added
+
+- `audiocraft.models.JASCO` — text-to-music model conditioned on chords, melody, and drums simultaneously.
+- Pretrained checkpoints: [`facebook/jasco-chords-drums-400M`](https://huggingface.co/facebook/jasco-chords-drums-melody-1B) and `facebook/jasco-chords-drums-1B`.
+- Full JASCO training pipeline and solver configuration.
+
+---
+
+## [1.4.0a1] — 2024-06-03
+
+### Added
+
+- **PesqMetric** — [Perceptual Evaluation of Speech Quality](https://doi.org/10.5281/zenodo.6549559) metric for evaluating audio generation quality.
+- **Audio augmentation suite** (`audiocraft.utils.audio_effects`):
+  - Pink noise generation
+  - Up-sampling and down-sampling
+  - Low-pass and high-pass filtering
+  - Band-pass filtering
+  - Smoothing
+  - Duck masking
+  - Gain boosting
+  - All effects accessible via `AudioEffects` class and `select_audio_effects` API.
+- Training code for [AudioSeal](https://arxiv.org/abs/2401.17264) audio watermarking.
+- Pretrained AudioSeal checkpoints on Hugging Face: [`facebook/audioseal`](https://huggingface.co/facebook/audioseal).
+
+---
+
+## [1.3.0] — 2024-05-02
+
+### Added
+
+- **MAGNeT model** ([arxiv](https://arxiv.org/abs/2401.04577)) — non-autoregressive masked generative transformer for text-to-music and text-to-sound.
+- Pretrained MAGNeT checkpoints on Hugging Face.
+- Gradio demo app for MAGNeT.
+
+### Fixed
+
+- Typo fixes throughout the codebase.
+- `setup.py` corrected to install only the `audiocraft` package, excluding unit tests and scripts.
+- FSDP support restored for PyTorch 2.1.0.
+
+---
+
+## [1.2.0] — 2024-01-11
+
+### Added
+
+- Stereo generation models — fine-tuned variants of the existing MusicGen checkpoints (`facebook/musicgen-stereo-*`) that output two-channel audio.
+
+### Fixed
+
+- **Commitment loss bug** — the commitment loss was previously only applied to the first RVQ codebook layer; it is now correctly applied to all active layers.
+
+### Changed
+
+- Removed the compression model state from language model checkpoints. The compression model must now always be loaded from the separate `compression_model_checkpoint` path. This ensures consistency across training and inference.
+
+<Warning>
+  If you have existing LM checkpoints that bundle a compression model state dict, they are no longer compatible with this version. Reload the compression model from its original `compression_model_checkpoint`.
+</Warning>
+
+---
+
+## [1.1.0] — 2023-11-06
+
+### Changed
+
+- **Audio I/O** — replaced `torchaudio` for both reading and writing audio files. The library now pipes directly to the system `ffmpeg` binary, which is more reliable across formats and platforms.
+- Fixed DAC (Descript Audio Codec) support when using a non-default number of codebooks.
+
+### Fixed
+
+- Fixed a bug where `two_step_cfg` was inadvertently overridden when calling `generate()`.
+- Fixed a bug where audio continuation samples were always prompted with audio rather than producing a mix of prompted and unprompted samples.
+
+### Breaking changes
+
+<Warning>
+  **Backward-incompatible change — conditioning `torch.no_grad` context removed.**
+
+  A `torch.no_grad()` block around the computation of text and melody conditionings was present in the public release but absent during training of the released models. This has been removed to match training behaviour. Linear layers applied to T5 and melody conditioner outputs are now in gradient-tracking mode during inference. Models retrained after this fix may produce slightly different outputs from the released checkpoints.
+</Warning>
+
+<Warning>
+  **Backward-incompatible change — CLAP conditioner sample rate fix.**
+
+  The CLAP conditioner was using an incorrect sample rate during training. If you trained a model with CLAP conditioning before version 1.1.0, its conditioner weights are incompatible with this fix. You will need to retrain.
+</Warning>
+
+<Warning>
+  **Backward-incompatible change — `VALLEPattern` renamed to `CoarseFirstPattern`.**
+
+  The codebook pattern class `VALLEPattern` was renamed to `CoarseFirstPattern` to correct the naming. If you trained a model using this pattern, update any code or configuration that references `VALLEPattern`.
+</Warning>
+
+---
+
+## [1.0.0] — 2023-09-07
+
+Major revision of the library.
+
+### Added
+
+- Training code for **EnCodec**, **AudioGen**, **MusicGen**, and **MultiBandDiffusion**.
+- Pretrained models for **AudioGen** (`facebook/audiogen-medium`) and **MultiBandDiffusion** (`facebook/multiband-diffusion`).
+- `audiocraft.solvers` — training pipeline infrastructure covering compression, language modelling, and diffusion.
+- Documentation for all training pipelines.
+
+---
+
+## [0.0.2] — 2023-08-01
+
+### Added
+
+- Extended generation support — generates audio beyond the model's native maximum duration by sliding the context window incrementally. Note: community implementations also exist (e.g. [camenduru/MusicGen-colab](https://github.com/camenduru/MusicGen-colab)).
+- PyTorch 2.0 memory-efficient attention (experimental).
+- Additional options when launching the Gradio app locally (contributed by [@ashleykleynhans](https://github.com/ashleykleynhans)).
+
+### Fixed
+
+- Improved Gradio demo.
+- Fixed top-p sampling (contributed by [@jnordberg](https://github.com/jnordberg)).
+- Added tanh compressor on the decoder output to avoid clipping artefacts, particularly on piano-heavy outputs.
+- Melody conditioning now repeats periodically when the reference audio is shorter than the generation target.
+
+---
+
+## [0.0.1] — 2023-06-09
+
+Initial public release. Includes inference-only code and pretrained model weights for MusicGen. No training code was included at this stage.

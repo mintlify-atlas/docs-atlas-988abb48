@@ -1,0 +1,1025 @@
+---
+title: 'AudioCraft Python API Reference: All Public Classes'
+description: 'Complete reference for every public class in audiocraft: MusicGen, AudioGen, EncodecModel, MAGNeT, MultiBandDiffusion, JASCO, WMModel, and audio_write.'
+---
+
+The `audiocraft` package exposes a set of high-level Python classes and utility functions that cover the full audio generation workflow — from loading pretrained models, configuring generation parameters, running inference, to writing the resulting audio to disk. All classes documented here are importable from `audiocraft.models` or `audiocraft.data.audio`.
+
+---
+
+## audiocraft.models
+
+<Tabs>
+  <Tab title="MusicGen">
+
+### MusicGen
+
+`audiocraft.models.MusicGen` is the primary interface for text-to-music generation. It wraps an autoregressive language model over EnCodec discrete tokens and supports text conditioning, melody conditioning, continuation, and unconditional generation.
+
+```python
+from audiocraft.models import MusicGen
+```
+
+---
+
+#### `MusicGen.get_pretrained`
+
+Load one of the officially released MusicGen checkpoints from Hugging Face.
+
+```python
+@staticmethod
+def get_pretrained(name: str = 'facebook/musicgen-melody', device=None) -> MusicGen
+```
+
+<ParamField path="name" type="string" default="facebook/musicgen-melody">
+  Hugging Face model ID or local checkpoint path. Available pretrained models:
+
+  | Model ID | Parameters | Capabilities |
+  |---|---|---|
+  | `facebook/musicgen-small` | 300 M | Text to music |
+  | `facebook/musicgen-medium` | 1.5 B | Text to music |
+  | `facebook/musicgen-melody` | 1.5 B | Text + melody to music |
+  | `facebook/musicgen-large` | 3.3 B | Text to music |
+  | `facebook/musicgen-melody-large` | 3.3 B | Text + melody to music |
+  | `facebook/musicgen-style` | 1.5 B | Text + audio style to music |
+  | `facebook/musicgen-stereo-*` | Various | Stereo variants of the above |
+
+  Short aliases (`"small"`, `"medium"`, `"large"`, `"melody"`) are deprecated — use full Hugging Face IDs.
+</ParamField>
+
+<ParamField path="device" type="string | torch.device">
+  Device to load the model onto. Defaults to `"cuda"` if a GPU is available, otherwise `"cpu"`.
+</ParamField>
+
+```python
+model = MusicGen.get_pretrained('facebook/musicgen-melody')
+```
+
+---
+
+#### `MusicGen.set_generation_params`
+
+Configure inference-time generation behaviour. Call this before any `generate_*` method.
+
+```python
+def set_generation_params(
+    use_sampling: bool = True,
+    top_k: int = 250,
+    top_p: float = 0.0,
+    temperature: float = 1.0,
+    duration: float = 30.0,
+    cfg_coef: float = 3.0,
+    cfg_coef_beta: float | None = None,
+    two_step_cfg: bool = False,
+    extend_stride: float = 18,
+) -> None
+```
+
+<ParamField path="use_sampling" type="boolean" default="true">
+  Use sampling if `True`, otherwise use argmax (greedy) decoding.
+</ParamField>
+
+<ParamField path="top_k" type="number" default="250">
+  Top-k sampling. Only the `top_k` most probable tokens are considered at each step. Ignored when `top_p > 0`.
+</ParamField>
+
+<ParamField path="top_p" type="number" default="0.0">
+  Nucleus (top-p) sampling threshold. When `> 0`, `top_k` is ignored and the cumulative probability mass cutoff is used instead.
+</ParamField>
+
+<ParamField path="temperature" type="number" default="1.0">
+  Softmax temperature applied to the logits. Values below 1 make the distribution sharper (less random); values above 1 make it flatter.
+</ParamField>
+
+<ParamField path="duration" type="number" default="30.0">
+  Duration of the generated audio in seconds. Generation beyond the model's `max_duration` is handled automatically by sliding-window extension using `extend_stride`.
+</ParamField>
+
+<ParamField path="cfg_coef" type="number" default="3.0">
+  Classifier-free guidance (CFG) coefficient. Higher values push the output closer to the text prompt but may reduce diversity.
+</ParamField>
+
+<ParamField path="cfg_coef_beta" type="number">
+  Secondary CFG coefficient for the double-CFG mode used in MusicGen-Melody. Amplifies the text condition relative to the audio condition. See [Section 4.3 of the MusicGen-Style paper](https://arxiv.org/pdf/2407.12563).
+</ParamField>
+
+<ParamField path="two_step_cfg" type="boolean" default="false">
+  When `True`, runs two separate forward passes for CFG instead of batching both the conditional and unconditional inputs together. Slight padding differences, but typically negligible quality impact.
+</ParamField>
+
+<ParamField path="extend_stride" type="number" default="18">
+  How many seconds to advance the context window when generating audio longer than `max_duration`. Smaller values preserve more context but require more compute. Must be less than `max_duration`.
+</ParamField>
+
+```python
+model.set_generation_params(duration=8, cfg_coef=4.0, top_k=250)
+```
+
+---
+
+#### `MusicGen.generate`
+
+Generate audio samples conditioned on a list of text descriptions.
+
+```python
+def generate(
+    descriptions: list[str],
+    progress: bool = False,
+    return_tokens: bool = False,
+) -> torch.Tensor
+```
+
+<ParamField path="descriptions" type="string[]" required>
+  A list of text prompts. One audio sample is generated per entry. Batch dimension of the returned tensor matches `len(descriptions)`.
+</ParamField>
+
+<ParamField path="progress" type="boolean" default="false">
+  Print token-level generation progress to stdout.
+</ParamField>
+
+<ParamField path="return_tokens" type="boolean" default="false">
+  When `True`, returns a tuple `(audio, tokens)` where `tokens` is the raw discrete token tensor of shape `[B, K, T]`.
+</ParamField>
+
+Returns `torch.Tensor` of shape `[B, C, T]` where `B` is batch size, `C` is channels (1 for mono, 2 for stereo), and `T` is the number of audio samples.
+
+```python
+wav = model.generate(['happy rock', 'energetic EDM', 'sad jazz'])
+# wav.shape → [3, 1, sample_rate * duration]
+```
+
+---
+
+#### `MusicGen.generate_unconditional`
+
+Generate audio with no text conditioning.
+
+```python
+def generate_unconditional(
+    num_samples: int,
+    progress: bool = False,
+    return_tokens: bool = False,
+) -> torch.Tensor
+```
+
+<ParamField path="num_samples" type="number" required>
+  Number of audio samples to generate.
+</ParamField>
+
+<ParamField path="progress" type="boolean" default="false">
+  Print token-level generation progress to stdout.
+</ParamField>
+
+```python
+wav = model.generate_unconditional(4)  # 4 samples, no conditioning
+```
+
+---
+
+#### `MusicGen.generate_with_chroma`
+
+Generate audio conditioned on both text and a reference melody waveform. Only available with `musicgen-melody` and `musicgen-melody-large` checkpoints.
+
+```python
+def generate_with_chroma(
+    descriptions: list[str],
+    melody_wavs: torch.Tensor | list[torch.Tensor | None],
+    melody_sample_rate: int,
+    progress: bool = False,
+    return_tokens: bool = False,
+) -> torch.Tensor
+```
+
+<ParamField path="descriptions" type="string[]" required>
+  Text prompts. Length must match the batch dimension of `melody_wavs`.
+</ParamField>
+
+<ParamField path="melody_wavs" type="torch.Tensor | list[torch.Tensor | None]" required>
+  Reference melody audio. Accepts a batched tensor of shape `[B, C, T]`, a single tensor `[C, T]`, or a list of per-sample tensors (each `[C, T]`). Use `None` in the list to skip melody conditioning for a specific sample.
+</ParamField>
+
+<ParamField path="melody_sample_rate" type="number" required>
+  Sample rate of the provided `melody_wavs`. The model resamples internally if needed.
+</ParamField>
+
+<ParamField path="progress" type="boolean" default="false">
+  Print token-level generation progress.
+</ParamField>
+
+```python
+import torchaudio
+
+melody, sr = torchaudio.load('./assets/bach.mp3')
+wav = model.generate_with_chroma(
+    ['classical baroque style', 'jazz improvisation'],
+    melody[None].expand(2, -1, -1),
+    sr,
+)
+```
+
+---
+
+#### `MusicGen.generate_continuation`
+
+Generate audio that continues from an audio prompt, optionally guided by text.
+
+```python
+def generate_continuation(
+    prompt: torch.Tensor,
+    prompt_sample_rate: int,
+    descriptions: list[str | None] | None = None,
+    progress: bool = False,
+    return_tokens: bool = False,
+) -> torch.Tensor
+```
+
+<ParamField path="prompt" type="torch.Tensor" required>
+  Audio prompt tensor of shape `[B, C, T]` or `[C, T]` for a single sample. The model generates audio that follows from this waveform.
+</ParamField>
+
+<ParamField path="prompt_sample_rate" type="number" required>
+  Sample rate of the prompt waveform. Resampled automatically to the model's internal sample rate.
+</ParamField>
+
+<ParamField path="descriptions" type="string[] | None">
+  Optional text prompts paired with each audio prompt. Pass `None` entries to skip text conditioning for individual samples.
+</ParamField>
+
+<ParamField path="progress" type="boolean" default="false">
+  Print generation progress to stdout.
+</ParamField>
+
+```python
+prompt, sr = torchaudio.load('./intro.wav')
+continuation = model.generate_continuation(prompt, sr, ['upbeat continuation'])
+```
+
+---
+
+#### `MusicGen.set_style_conditioner_params`
+
+Fine-tune the behaviour of the style conditioner used by `facebook/musicgen-style`.
+
+```python
+def set_style_conditioner_params(
+    eval_q: int = 3,
+    excerpt_length: float = 3.0,
+    ds_factor: int | None = None,
+    encodec_n_q: int | None = None,
+) -> None
+```
+
+<ParamField path="eval_q" type="number" default="3">
+  Number of RVQ streams used to quantize the style condition. Fewer streams create a narrower information bottleneck, abstracting more from the reference.
+</ParamField>
+
+<ParamField path="excerpt_length" type="number" default="3.0">
+  Length in seconds of the audio excerpt extracted from the conditioning audio.
+</ParamField>
+
+<ParamField path="ds_factor" type="number">
+  Downsampling factor applied to style tokens before using them as a prefix.
+</ParamField>
+
+<ParamField path="encodec_n_q" type="number">
+  When EnCodec is used as the style feature extractor, sets the number of quantizer streams.
+</ParamField>
+
+  </Tab>
+  <Tab title="AudioGen">
+
+### AudioGen
+
+`audiocraft.models.AudioGen` generates general environmental and sound-effect audio conditioned on text descriptions. It shares the same generation API as `MusicGen` but operates at 16 kHz.
+
+```python
+from audiocraft.models import AudioGen
+```
+
+---
+
+#### `AudioGen.get_pretrained`
+
+```python
+@staticmethod
+def get_pretrained(name: str = 'facebook/audiogen-medium', device=None) -> AudioGen
+```
+
+<ParamField path="name" type="string" default="facebook/audiogen-medium">
+  Hugging Face model ID. Currently one checkpoint is publicly available:
+
+  | Model ID | Parameters | Description |
+  |---|---|---|
+  | `facebook/audiogen-medium` | 1.5 B | Text to environmental sound |
+</ParamField>
+
+<ParamField path="device" type="string | torch.device">
+  Target device. Defaults to `"cuda"` when a GPU is available.
+</ParamField>
+
+```python
+model = AudioGen.get_pretrained('facebook/audiogen-medium')
+```
+
+---
+
+#### `AudioGen.set_generation_params`
+
+```python
+def set_generation_params(
+    use_sampling: bool = True,
+    top_k: int = 250,
+    top_p: float = 0.0,
+    temperature: float = 1.0,
+    duration: float = 10.0,
+    cfg_coef: float = 3.0,
+    two_step_cfg: bool = False,
+    extend_stride: float = 2,
+) -> None
+```
+
+Parameters are identical to `MusicGen.set_generation_params` with the following default differences:
+
+<ParamField path="duration" type="number" default="10.0">
+  Default generation length is 10 seconds (versus 30 for MusicGen).
+</ParamField>
+
+<ParamField path="extend_stride" type="number" default="2">
+  Sliding window stride for extended generation. Default is 2 seconds.
+</ParamField>
+
+---
+
+#### `AudioGen.generate`
+
+```python
+def generate(
+    descriptions: list[str],
+    progress: bool = False,
+    return_tokens: bool = False,
+) -> torch.Tensor
+```
+
+<ParamField path="descriptions" type="string[]" required>
+  Text descriptions of sounds to generate, e.g. `["dog barking", "rain on a tin roof"]`.
+</ParamField>
+
+```python
+model = AudioGen.get_pretrained()
+model.set_generation_params(duration=5)
+wav = model.generate(['dog barking in a park', 'thunder and heavy rain'])
+```
+
+  </Tab>
+  <Tab title="EncodecModel">
+
+### EncodecModel
+
+`audiocraft.models.EncodecModel` is AudioCraft's neural audio codec. It encodes waveforms into discrete codebook tokens and decodes them back. It is used internally by `MusicGen` and `AudioGen`, but can also be used standalone for tokenization.
+
+```python
+from audiocraft.models import EncodecModel
+```
+
+#### Constructor
+
+```python
+EncodecModel(
+    encoder: nn.Module,
+    decoder: nn.Module,
+    quantizer: qt.BaseQuantizer,
+    frame_rate: int,
+    sample_rate: int,
+    channels: int,
+    causal: bool = False,
+    renormalize: bool = False,
+)
+```
+
+<ParamField path="encoder" type="nn.Module" required>
+  Encoder network that maps waveforms to latent embeddings.
+</ParamField>
+
+<ParamField path="decoder" type="nn.Module" required>
+  Decoder network that maps latent embeddings back to waveforms.
+</ParamField>
+
+<ParamField path="quantizer" type="qt.BaseQuantizer" required>
+  Residual vector quantizer.
+</ParamField>
+
+<ParamField path="frame_rate" type="number" required>
+  Latent frame rate (tokens per second).
+</ParamField>
+
+<ParamField path="sample_rate" type="number" required>
+  Audio sample rate in Hz.
+</ParamField>
+
+<ParamField path="channels" type="number" required>
+  Number of audio channels (1 for mono, 2 for stereo).
+</ParamField>
+
+<ParamField path="causal" type="boolean" default="false">
+  Enable causal convolutions (no look-ahead). Causal mode disables renormalization.
+</ParamField>
+
+<ParamField path="renormalize" type="boolean" default="false">
+  Normalize the audio signal before encoding and undo normalization after decoding.
+</ParamField>
+
+---
+
+#### `CompressionModel.get_pretrained`
+
+Factory method for loading EnCodec and DAC checkpoints.
+
+```python
+@staticmethod
+def get_pretrained(name: str, device: torch.device | str = 'cpu') -> CompressionModel
+```
+
+<ParamField path="name" type="string" required>
+  Pretrained model identifier:
+
+  | Name | Source |
+  |---|---|
+  | `facebook/encodec_24khz` | Hugging Face |
+  | `facebook/encodec_32khz` | Hugging Face |
+  | `dac_44khz` | Descript Audio Codec |
+  | `dac_24khz` | Descript Audio Codec |
+  | Local path | AudioCraft-exported checkpoint |
+</ParamField>
+
+```python
+codec = EncodecModel.get_pretrained('facebook/encodec_32khz', device='cuda')
+```
+
+---
+
+#### `EncodecModel.encode`
+
+Encode a waveform tensor into discrete codebook tokens.
+
+```python
+def encode(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]
+```
+
+<ParamField path="x" type="torch.Tensor" required>
+  Float tensor of shape `[B, C, T]` — batch, channels, time samples.
+</ParamField>
+
+Returns a tuple `(codes, scale)`:
+- `codes`: integer tensor of shape `[B, K, T']` where `K` is the number of active codebooks and `T'` is the latent sequence length.
+- `scale`: float tensor for renormalization, or `None` when `renormalize=False`.
+
+```python
+codes, scale = codec.encode(wav)  # wav: [1, 1, 32000]
+# codes: [1, 4, 50]  (4 codebooks, 50 frames/second at 32 kHz)
+```
+
+---
+
+#### `EncodecModel.decode`
+
+Reconstruct a waveform from discrete codes.
+
+```python
+def decode(codes: torch.Tensor, scale: torch.Tensor | None = None) -> torch.Tensor
+```
+
+<ParamField path="codes" type="torch.Tensor" required>
+  Integer tensor of shape `[B, K, T']`.
+</ParamField>
+
+<ParamField path="scale" type="torch.Tensor">
+  Scale tensor returned by `encode`. Pass `None` when `renormalize=False`.
+</ParamField>
+
+Returns a float tensor of shape `[B, C, T]`.
+
+```python
+reconstructed = codec.decode(codes, scale)
+```
+
+---
+
+#### Key properties
+
+| Property | Type | Description |
+|---|---|---|
+| `sample_rate` | `int` | Audio sample rate in Hz |
+| `frame_rate` | `float` | Latent frames per second |
+| `channels` | `int` | Number of audio channels |
+| `num_codebooks` | `int` | Active number of codebooks |
+| `total_codebooks` | `int` | Maximum supported codebooks |
+| `cardinality` | `int` | Vocabulary size per codebook |
+
+  </Tab>
+  <Tab title="MAGNeT">
+
+### MAGNeT
+
+`audiocraft.models.MAGNeT` is a non-autoregressive masked generative transformer for text-to-music and text-to-sound generation. Unlike MusicGen, MAGNeT generates all tokens in parallel using an iterative refinement schedule, which is faster but produces fixed-length outputs.
+
+```python
+from audiocraft.models import MAGNeT
+```
+
+---
+
+#### `MAGNeT.get_pretrained`
+
+```python
+@staticmethod
+def get_pretrained(name: str = 'facebook/magnet-small-10secs', device=None) -> MAGNeT
+```
+
+<ParamField path="name" type="string" default="facebook/magnet-small-10secs">
+  Available checkpoints:
+
+  | Model ID | Parameters | Output |
+  |---|---|---|
+  | `facebook/magnet-small-10secs` | 300 M | 10-second music |
+  | `facebook/magnet-medium-10secs` | 1.5 B | 10-second music |
+  | `facebook/magnet-small-30secs` | 300 M | 30-second music |
+  | `facebook/magnet-medium-30secs` | 1.5 B | 30-second music |
+  | `facebook/audio-magnet-small` | 300 M | 10-second sound effects |
+  | `facebook/audio-magnet-medium` | 1.5 B | 10-second sound effects |
+</ParamField>
+
+```python
+model = MAGNeT.get_pretrained('facebook/magnet-medium-10secs')
+```
+
+---
+
+#### `MAGNeT.set_generation_params`
+
+```python
+def set_generation_params(
+    use_sampling: bool = True,
+    top_k: int = 0,
+    top_p: float = 0.9,
+    temperature: float = 3.0,
+    max_cfg_coef: float = 10.0,
+    min_cfg_coef: float = 1.0,
+    decoding_steps: list[int] = [20, 10, 10, 10],
+    span_arrangement: str = 'nonoverlap',
+) -> None
+```
+
+<ParamField path="use_sampling" type="boolean" default="true">
+  Sample from the distribution if `True`; use argmax if `False`.
+</ParamField>
+
+<ParamField path="top_k" type="number" default="0">
+  Top-k sampling cutoff. `0` disables top-k (uses top-p instead).
+</ParamField>
+
+<ParamField path="top_p" type="number" default="0.9">
+  Nucleus sampling probability threshold.
+</ParamField>
+
+<ParamField path="temperature" type="number" default="3.0">
+  Initial softmax temperature. MAGNeT anneals temperature over decoding steps.
+</ParamField>
+
+<ParamField path="max_cfg_coef" type="number" default="10.0">
+  Maximum CFG coefficient, applied at the first decoding step.
+</ParamField>
+
+<ParamField path="min_cfg_coef" type="number" default="1.0">
+  Minimum CFG coefficient, applied at the last decoding step (annealed).
+</ParamField>
+
+<ParamField path="decoding_steps" type="number[]" default="[20, 10, 10, 10]">
+  Number of iterative masked decoding steps per RVQ codebook. List length must match the number of active codebooks.
+</ParamField>
+
+<ParamField path="span_arrangement" type="string" default="nonoverlap">
+  Masking span strategy. `"nonoverlap"` for non-overlapping spans; `"stride1"` for overlapping spans.
+</ParamField>
+
+---
+
+#### `MAGNeT.generate`
+
+Generates audio conditioned on text descriptions (inherited from `BaseGenModel`).
+
+```python
+def generate(descriptions: list[str], progress: bool = False) -> torch.Tensor
+```
+
+```python
+model = MAGNeT.get_pretrained('facebook/magnet-small-10secs')
+wav = model.generate(['film score, dramatic strings', 'lo-fi hip hop beats'])
+```
+
+  </Tab>
+  <Tab title="MultiBandDiffusion">
+
+### MultiBandDiffusion
+
+`audiocraft.models.MultiBandDiffusion` is an alternative, diffusion-based audio decoder that is compatible with EnCodec tokens. It typically produces perceptually higher quality audio with fewer codec artifacts compared to the standard EnCodec decoder, at the cost of additional compute.
+
+```python
+from audiocraft.models import MultiBandDiffusion
+```
+
+---
+
+#### `MultiBandDiffusion.get_mbd_musicgen`
+
+Load the diffusion models trained specifically for decoding 32 kHz MusicGen outputs.
+
+```python
+@staticmethod
+def get_mbd_musicgen(device=None) -> MultiBandDiffusion
+```
+
+<ParamField path="device" type="string | torch.device">
+  Target device. Defaults to `"cuda"` if available, otherwise `"cpu"`.
+</ParamField>
+
+```python
+mbd = MultiBandDiffusion.get_mbd_musicgen()
+```
+
+---
+
+#### `MultiBandDiffusion.get_mbd_24khz`
+
+Load diffusion models for 24 kHz EnCodec decoding.
+
+```python
+@staticmethod
+def get_mbd_24khz(
+    bw: float = 3.0,
+    device: torch.device | str | None = None,
+    n_q: int | None = None,
+) -> MultiBandDiffusion
+```
+
+<ParamField path="bw" type="number" default="3.0">
+  Target bandwidth. Must be one of `1.5`, `3.0`, or `6.0` kbps.
+</ParamField>
+
+<ParamField path="device" type="string | torch.device">
+  Target device.
+</ParamField>
+
+<ParamField path="n_q" type="number">
+  Number of quantizer codebooks (must be consistent with `bw`: `1.5→2`, `3.0→4`, `6.0→8`).
+</ParamField>
+
+---
+
+#### `MultiBandDiffusion.tokens_to_wav`
+
+Decode discrete EnCodec tokens to a waveform using the diffusion process.
+
+```python
+def tokens_to_wav(tokens: torch.Tensor, n_bands: int = 32) -> torch.Tensor
+```
+
+<ParamField path="tokens" type="torch.Tensor" required>
+  Discrete token tensor of shape `[B, K, T]`.
+</ParamField>
+
+<ParamField path="n_bands" type="number" default="32">
+  Number of frequency bands used for EQ matching against the standard EnCodec decode.
+</ParamField>
+
+```python
+mbd = MultiBandDiffusion.get_mbd_musicgen()
+model = MusicGen.get_pretrained('facebook/musicgen-small')
+wav, tokens = model.generate(['ambient piano'], return_tokens=True)
+wav_diffusion = mbd.tokens_to_wav(tokens)
+```
+
+---
+
+#### `MultiBandDiffusion.generate`
+
+Generate a waveform from latent embeddings produced by the compression model.
+
+```python
+def generate(
+    emb: torch.Tensor,
+    size: torch.Size | None = None,
+    step_list: list[int] | None = None,
+) -> torch.Tensor
+```
+
+---
+
+#### `MultiBandDiffusion.regenerate`
+
+Pass an existing waveform through EnCodec compression and then diffusion-based decoding.
+
+```python
+def regenerate(wav: torch.Tensor, sample_rate: int) -> torch.Tensor
+```
+
+  </Tab>
+  <Tab title="JASCO">
+
+### JASCO
+
+`audiocraft.models.JASCO` (Joint Audio and Symbolic Conditioning) generates 10-second music conditioned on text, chord progressions, melody salience matrices, and drum tracks simultaneously.
+
+```python
+from audiocraft.models import JASCO
+```
+
+---
+
+#### `JASCO.get_pretrained`
+
+```python
+@staticmethod
+def get_pretrained(
+    name: str = 'facebook/jasco-chords-drums-400M',
+    device=None,
+    chords_mapping_path: str = 'assets/chord_to_index_mapping.pkl',
+) -> JASCO
+```
+
+<ParamField path="name" type="string" default="facebook/jasco-chords-drums-400M">
+  Available checkpoints:
+
+  | Model ID | Parameters | Description |
+  |---|---|---|
+  | `facebook/jasco-chords-drums-400M` | 400 M | Text + chords + drums |
+  | `facebook/jasco-chords-drums-1B` | 1 B | Text + chords + drums |
+</ParamField>
+
+<ParamField path="device" type="string | torch.device">
+  Target device. Defaults to `"cuda"` when available.
+</ParamField>
+
+<ParamField path="chords_mapping_path" type="string" default="assets/chord_to_index_mapping.pkl">
+  Path to the chord-to-index pickle file. Required for chord conditioning.
+</ParamField>
+
+```python
+model = JASCO.get_pretrained('facebook/jasco-chords-drums-1B')
+```
+
+---
+
+#### `JASCO.set_generation_params`
+
+```python
+def set_generation_params(
+    cfg_coef_all: float = 5.0,
+    cfg_coef_txt: float = 0.0,
+    **kwargs,
+) -> None
+```
+
+<ParamField path="cfg_coef_all" type="number" default="5.0">
+  Multi-source CFG coefficient for the combined all-conditions term.
+</ParamField>
+
+<ParamField path="cfg_coef_txt" type="number" default="0.0">
+  Multi-source CFG coefficient for the text-only term.
+</ParamField>
+
+---
+
+#### `JASCO.generate_music`
+
+Generate audio conditioned on text and any combination of temporal conditions.
+
+```python
+@torch.no_grad()
+def generate_music(
+    descriptions: list[str],
+    drums_wav: torch.Tensor | None = None,
+    drums_sample_rate: int = 32000,
+    chords: list[tuple[str, float]] | None = None,
+    melody_salience_matrix: torch.Tensor | None = None,
+    iopaint_wav: torch.Tensor | None = None,
+    segment_duration: float = 10.0,
+    frame_rate: float = 50.0,
+    melody_bins: int = 53,
+    progress: bool = False,
+    return_latents: bool = False,
+) -> torch.Tensor
+```
+
+<ParamField path="descriptions" type="string[]" required>
+  Text conditioning prompts.
+</ParamField>
+
+<ParamField path="drums_wav" type="torch.Tensor">
+  Drum track tensor of shape `[B, C, T]`. Pass `None` to skip drum conditioning.
+</ParamField>
+
+<ParamField path="drums_sample_rate" type="number" default="32000">
+  Sample rate of the `drums_wav` tensor.
+</ParamField>
+
+<ParamField path="chords" type="list[tuple[str, float]]">
+  Chord progression as a list of `(chord_label, start_time_seconds)` tuples. Example: `[("C", 0.0), ("F", 4.0), ("G", 6.0), ("C", 8.0)]`.
+</ParamField>
+
+<ParamField path="melody_salience_matrix" type="torch.Tensor">
+  Melody pitch salience matrix. Shape `[melody_bins, T]`.
+</ParamField>
+
+<ParamField path="segment_duration" type="number" default="10.0">
+  Duration the model was trained on (seconds).
+</ParamField>
+
+<ParamField path="frame_rate" type="number" default="50.0">
+  Frame rate the model was trained on.
+</ParamField>
+
+<ParamField path="melody_bins" type="number" default="53">
+  Number of melody pitch bins in the salience matrix.
+</ParamField>
+
+```python
+model = JASCO.get_pretrained()
+wav = model.generate_music(
+    descriptions=['upbeat jazz with piano'],
+    chords=[('Cmaj7', 0.0), ('Fmaj7', 2.5), ('G7', 5.0), ('Cmaj7', 7.5)],
+)
+```
+
+  </Tab>
+</Tabs>
+
+---
+
+## audiocraft.data.audio
+
+### `audio_write`
+
+Write a generated waveform tensor to disk with optional loudness normalization. Returns the `Path` of the written file.
+
+```python
+from audiocraft.data.audio import audio_write
+```
+
+```python
+def audio_write(
+    stem_name: str | Path,
+    wav: torch.Tensor,
+    sample_rate: int,
+    format: str = 'wav',
+    mp3_rate: int = 320,
+    ogg_rate: int | None = None,
+    normalize: bool = True,
+    strategy: str = 'peak',
+    peak_clip_headroom_db: float = 1,
+    rms_headroom_db: float = 18,
+    loudness_headroom_db: float = 14,
+    loudness_compressor: bool = False,
+    log_clipping: bool = True,
+    make_parent_dir: bool = True,
+    add_suffix: bool = True,
+) -> Path
+```
+
+<ParamField path="stem_name" type="string | Path" required>
+  Output filename without extension. The correct extension is appended automatically based on `format`. E.g. `"output/track_0"` becomes `"output/track_0.wav"`.
+</ParamField>
+
+<ParamField path="wav" type="torch.Tensor" required>
+  Audio waveform to save. Shape `[C, T]` (channels × samples) or `[T]` for mono. Must be floating-point.
+</ParamField>
+
+<ParamField path="sample_rate" type="number" required>
+  Sample rate of the waveform in Hz.
+</ParamField>
+
+<ParamField path="format" type="string" default="wav">
+  Output container format. One of `"wav"`, `"mp3"`, `"ogg"`, or `"flac"`.
+</ParamField>
+
+<ParamField path="mp3_rate" type="number" default="320">
+  MP3 bitrate in kbps. Only used when `format="mp3"`.
+</ParamField>
+
+<ParamField path="ogg_rate" type="number">
+  Ogg/Vorbis bitrate in kbps. When `None`, ffmpeg chooses automatically.
+</ParamField>
+
+<ParamField path="normalize" type="boolean" default="true">
+  When `True`, always normalizes according to `strategy`. When `False`, normalization is only applied when clipping would occur.
+</ParamField>
+
+<ParamField path="strategy" type="string" default="peak">
+  Volume normalization strategy:
+
+  | Value | Behaviour |
+  |---|---|
+  | `"peak"` | Divide by peak amplitude with `peak_clip_headroom_db` headroom |
+  | `"rms"` | Normalize to target RMS level with `rms_headroom_db` headroom |
+  | `"loudness"` | ITU-R BS.1770-4 loudness normalization to `loudness_headroom_db` LUFS |
+  | `"clip"` | Hard clip to `peak_clip_headroom_db` |
+</ParamField>
+
+<ParamField path="peak_clip_headroom_db" type="number" default="1">
+  Headroom in dB for `"peak"` and `"clip"` strategies.
+</ParamField>
+
+<ParamField path="rms_headroom_db" type="number" default="18">
+  Headroom in dB for `"rms"` strategy. Should be much larger than `peak_clip_headroom_db` to avoid additional clipping.
+</ParamField>
+
+<ParamField path="loudness_headroom_db" type="number" default="14">
+  Target loudness in dB LUFS for `"loudness"` strategy.
+</ParamField>
+
+<ParamField path="loudness_compressor" type="boolean" default="false">
+  Apply tanh-based soft clipping when using the `"loudness"` strategy.
+</ParamField>
+
+<ParamField path="log_clipping" type="boolean" default="true">
+  Log a warning to stderr if clipping still occurs after normalization (only for `"rms"` and `"loudness"` strategies).
+</ParamField>
+
+<ParamField path="make_parent_dir" type="boolean" default="true">
+  Create parent directories if they do not exist.
+</ParamField>
+
+<ParamField path="add_suffix" type="boolean" default="true">
+  Append the format extension to `stem_name`. Set to `False` if `stem_name` already includes the extension.
+</ParamField>
+
+#### Examples
+
+<CodeGroup>
+
+```python Peak normalization (default)
+from audiocraft.data.audio import audio_write
+
+# Saves to output/track_0.wav, normalized by peak amplitude
+audio_write('output/track_0', wav[0].cpu(), model.sample_rate)
+```
+
+```python Loudness normalization (-14 LUFS)
+# Saves as MP3 at -14 dB LUFS with soft clipping
+audio_write(
+    'output/track_0',
+    wav[0].cpu(),
+    model.sample_rate,
+    format='mp3',
+    strategy='loudness',
+    loudness_headroom_db=14,
+    loudness_compressor=True,
+)
+```
+
+```python Batch write
+for idx, one_wav in enumerate(wav):
+    audio_write(
+        f'output/sample_{idx}',
+        one_wav.cpu(),
+        model.sample_rate,
+        strategy='loudness',
+        loudness_compressor=True,
+    )
+```
+
+</CodeGroup>
+
+---
+
+## Complete end-to-end example
+
+```python
+import torchaudio
+from audiocraft.models import MusicGen
+from audiocraft.data.audio import audio_write
+
+# Load model
+model = MusicGen.get_pretrained('facebook/musicgen-melody')
+model.set_generation_params(duration=8)
+
+# Unconditional generation
+wav = model.generate_unconditional(4)
+
+# Text-conditional generation
+descriptions = ['happy rock', 'energetic EDM', 'sad jazz']
+wav = model.generate(descriptions)
+
+# Melody + text generation
+melody, sr = torchaudio.load('./assets/bach.mp3')
+wav = model.generate_with_chroma(descriptions, melody[None].expand(3, -1, -1), sr)
+
+# Write all outputs to disk
+for idx, one_wav in enumerate(wav):
+    audio_write(
+        f'output/{idx}',
+        one_wav.cpu(),
+        model.sample_rate,
+        strategy='loudness',
+        loudness_compressor=True,
+    )
+```

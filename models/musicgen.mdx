@@ -1,0 +1,360 @@
+---
+title: 'MusicGen: Single-Stage Autoregressive Music Generator'
+description: 'Generate high-quality music from text prompts or melody conditioning using MusicGen, a single-stage autoregressive Transformer trained on 32kHz audio.'
+---
+
+MusicGen is a single-stage autoregressive Transformer model that generates music conditioned on text descriptions or an optional melody reference. It is trained over a 32kHz [EnCodec](/models/encodec) tokenizer with 4 codebooks sampled at 50 Hz, producing all 4 codebooks in one pass using a small delay between them — yielding only 50 autoregressive steps per second of audio. Unlike cascaded approaches, MusicGen requires no self-supervised semantic tokens and handles text-to-music and melody-guided generation within a single model. It was trained on 20,000 hours of licensed music, including internal tracks alongside ShutterStock and Pond5 data.
+
+## Pretrained models
+
+<CardGroup cols={2}>
+  <Card title="musicgen-small" icon="microchip">
+    **300M parameters.** Text-to-music only. Best for fast experimentation and low-memory GPUs.
+  </Card>
+  <Card title="musicgen-medium" icon="microchip">
+    **1.5B parameters.** Text-to-music only. Recommended balance of quality and compute.
+  </Card>
+  <Card title="musicgen-melody" icon="music">
+    **1.5B parameters.** Text-to-music and text+melody conditioning. Best general-purpose choice.
+  </Card>
+  <Card title="musicgen-large" icon="microchip">
+    **3.3B parameters.** Text-to-music only. Highest quality; requires significant GPU memory.
+  </Card>
+  <Card title="musicgen-melody-large" icon="music">
+    **3.3B parameters.** Text and melody conditioning at maximum scale.
+  </Card>
+  <Card title="musicgen-stereo-*" icon="headphones">
+    Stereo variants of small, medium, large, melody, and melody-large models, fine-tuned for stereo output.
+  </Card>
+</CardGroup>
+
+<Note>
+  All medium and large models require a GPU with at least 16 GB of memory. The `facebook/musicgen-small` model can run on GPUs with less memory for short sequences.
+</Note>
+
+## Quick start
+
+<Steps>
+  <Step title="Install AudioCraft">
+    ```bash
+    pip install audiocraft
+    ```
+  </Step>
+  <Step title="Load a pretrained model">
+    ```python
+    from audiocraft.models import MusicGen
+
+    model = MusicGen.get_pretrained('facebook/musicgen-melody')
+    ```
+  </Step>
+  <Step title="Set generation parameters and generate">
+    ```python
+    import torchaudio
+    from audiocraft.models import MusicGen
+    from audiocraft.data.audio import audio_write
+
+    model = MusicGen.get_pretrained('facebook/musicgen-melody')
+    model.set_generation_params(duration=8)  # generate 8 seconds.
+
+    wav = model.generate_unconditional(4)    # generates 4 unconditional audio samples
+    descriptions = ['happy rock', 'energetic EDM', 'sad jazz']
+    wav = model.generate(descriptions)  # generates 3 samples.
+
+    melody, sr = torchaudio.load('./assets/bach.mp3')
+    # generates using the melody from the given audio and the provided descriptions.
+    wav = model.generate_with_chroma(descriptions, melody[None].expand(3, -1, -1), sr)
+
+    for idx, one_wav in enumerate(wav):
+        # Will save under {idx}.wav, with loudness normalization at -14 db LUFS.
+        audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+    ```
+  </Step>
+</Steps>
+
+## API reference
+
+### `MusicGen.get_pretrained`
+
+```python
+@staticmethod
+def get_pretrained(name: str = 'facebook/musicgen-melody', device=None) -> MusicGen
+```
+
+Load a pretrained MusicGen model by Hugging Face Hub name or local checkpoint path. If `device` is not specified, CUDA is used when available.
+
+### `set_generation_params`
+
+```python
+def set_generation_params(
+    use_sampling: bool = True,
+    top_k: int = 250,
+    top_p: float = 0.0,
+    temperature: float = 1.0,
+    duration: float = 30.0,
+    cfg_coef: float = 3.0,
+    cfg_coef_beta: Optional[float] = None,
+    two_step_cfg: bool = False,
+    extend_stride: float = 18,
+)
+```
+
+<ParamField path="body.use_sampling" type="boolean" default="true">
+  Use sampling if `True`, else use argmax (greedy) decoding.
+</ParamField>
+
+<ParamField path="body.top_k" type="number" default="250">
+  Top-k value for sampling. Only used when `use_sampling` is `True`.
+</ParamField>
+
+<ParamField path="body.top_p" type="number" default="0.0">
+  Nucleus (top-p) sampling threshold. When non-zero, overrides `top_k`.
+</ParamField>
+
+<ParamField path="body.temperature" type="number" default="1.0">
+  Softmax temperature for sampling. Higher values produce more varied output.
+</ParamField>
+
+<ParamField path="body.duration" type="number" default="30.0">
+  Duration of the generated waveform in seconds.
+</ParamField>
+
+<ParamField path="body.cfg_coef" type="number" default="3.0">
+  Classifier-free guidance coefficient. Higher values push the model closer to the text condition.
+</ParamField>
+
+<ParamField path="body.cfg_coef_beta" type="number">
+  Beta coefficient for double CFG, used with MusicGen-Style when combining text and audio conditioning. See the MusicGen-Style section below.
+</ParamField>
+
+<ParamField path="body.extend_stride" type="number" default="18">
+  When generating audio longer than `max_duration`, the stride in seconds between successive generation windows. Larger values preserve less context; smaller values require more computation.
+</ParamField>
+
+### `generate`
+
+```python
+def generate(descriptions: List[str], progress: bool = False, return_tokens: bool = False) -> torch.Tensor
+```
+
+Generate audio samples conditioned on a list of text descriptions. Returns a tensor of shape `[B, C, T]`.
+
+### `generate_unconditional`
+
+```python
+def generate_unconditional(num_samples: int, progress: bool = False, return_tokens: bool = False) -> torch.Tensor
+```
+
+Generate audio samples without any conditioning. Useful for exploring the model's prior.
+
+### `generate_with_chroma`
+
+```python
+def generate_with_chroma(
+    descriptions: List[str],
+    melody_wavs: Union[torch.Tensor, List[Optional[torch.Tensor]]],
+    melody_sample_rate: int,
+    progress: bool = False,
+    return_tokens: bool = False,
+) -> torch.Tensor
+```
+
+Generate samples conditioned on text and a melody reference. `melody_wavs` should be a tensor of shape `[B, C, T]` or a list of `[C, T]` tensors. The melody chromagram is extracted and used to guide the harmonic content of the output.
+
+<Note>
+  Melody conditioning requires the `facebook/musicgen-melody` or `facebook/musicgen-melody-large` models. Passing a melody waveform to a text-only model raises a `RuntimeError`.
+</Note>
+
+## Code examples
+
+<CodeGroup>
+
+```python text-to-music
+import torchaudio
+from audiocraft.models import MusicGen
+from audiocraft.data.audio import audio_write
+
+model = MusicGen.get_pretrained('facebook/musicgen-medium')
+model.set_generation_params(duration=8)
+
+descriptions = ['happy rock', 'energetic EDM', 'sad jazz']
+wav = model.generate(descriptions)
+
+for idx, one_wav in enumerate(wav):
+    audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+```
+
+```python melody-conditioning
+import torchaudio
+from audiocraft.models import MusicGen
+from audiocraft.data.audio import audio_write
+
+model = MusicGen.get_pretrained('facebook/musicgen-melody')
+model.set_generation_params(duration=8)
+
+melody, sr = torchaudio.load('./assets/bach.mp3')
+descriptions = ['happy rock', 'energetic EDM', 'sad jazz']
+
+# Melody tensor is broadcast across all 3 descriptions
+wav = model.generate_with_chroma(descriptions, melody[None].expand(3, -1, -1), sr)
+
+for idx, one_wav in enumerate(wav):
+    audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+```
+
+```python unconditional
+from audiocraft.models import MusicGen
+from audiocraft.data.audio import audio_write
+
+model = MusicGen.get_pretrained('facebook/musicgen-small')
+model.set_generation_params(duration=8)
+
+wav = model.generate_unconditional(4)
+
+for idx, one_wav in enumerate(wav):
+    audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+```
+
+</CodeGroup>
+
+## Hugging Face Transformers integration
+
+MusicGen is available in the Hugging Face Transformers library from version 4.31.0 onwards.
+
+<Steps>
+  <Step title="Install Transformers">
+    ```bash
+    pip install git+https://github.com/huggingface/transformers.git
+    ```
+  </Step>
+  <Step title="Generate audio">
+    ```python
+    from transformers import AutoProcessor, MusicgenForConditionalGeneration
+
+    processor = AutoProcessor.from_pretrained("facebook/musicgen-small")
+    model = MusicgenForConditionalGeneration.from_pretrained("facebook/musicgen-small")
+
+    inputs = processor(
+        text=["80s pop track with bassy drums and synth", "90s rock song with loud guitars and heavy drums"],
+        padding=True,
+        return_tensors="pt",
+    )
+
+    audio_values = model.generate(**inputs, max_new_tokens=256)
+    ```
+  </Step>
+  <Step title="Play or save output">
+    ```python
+    # In a Jupyter notebook
+    from IPython.display import Audio
+
+    sampling_rate = model.config.audio_encoder.sampling_rate
+    Audio(audio_values[0].numpy(), rate=sampling_rate)
+    ```
+
+    ```python
+    # Save as .wav
+    import scipy
+
+    sampling_rate = model.config.audio_encoder.sampling_rate
+    scipy.io.wavfile.write("musicgen_out.wav", rate=sampling_rate, data=audio_values[0, 0].numpy())
+    ```
+  </Step>
+</Steps>
+
+## MusicGen-Style variant
+
+MusicGen-Style (`facebook/musicgen-style`) is a 1.5B text-and-audio-to-music model that accepts a short audio excerpt (1.5–4.5 seconds) as a style reference in addition to text. It uses a discrete bottleneck style conditioner built on MERT features and supports double classifier-free guidance to balance text versus style adherence.
+
+<Tabs>
+  <Tab title="Text-to-music">
+    ```python
+    from audiocraft.models import MusicGen
+    from audiocraft.data.audio import audio_write
+
+    model = MusicGen.get_pretrained('facebook/musicgen-style')
+    model.set_generation_params(
+        duration=8,
+        use_sampling=True,
+        top_k=250,
+        cfg_coef=3.,
+        cfg_coef_beta=None,  # double CFG only needed for text+style
+    )
+
+    descriptions = ['disco beat', 'energetic EDM', 'funky groove']
+    wav = model.generate(descriptions)
+
+    for idx, one_wav in enumerate(wav):
+        audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+    ```
+  </Tab>
+  <Tab title="Style-to-music">
+    ```python
+    import torchaudio
+    from audiocraft.models import MusicGen
+    from audiocraft.data.audio import audio_write
+
+    model = MusicGen.get_pretrained('facebook/musicgen-style')
+    model.set_generation_params(duration=8, use_sampling=True, top_k=250, cfg_coef=3.)
+    model.set_style_conditioner_params(
+        eval_q=1,       # 1–6; lower = less adherence to style excerpt
+        excerpt_length=3.,  # seconds extracted from the conditioning clip
+    )
+
+    melody, sr = torchaudio.load('./assets/electronic.mp3')
+    wav = model.generate_with_chroma(descriptions=[None, None, None], melody_wavs=melody[None].expand(3, -1, -1), melody_sample_rate=sr)
+
+    for idx, one_wav in enumerate(wav):
+        audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+    ```
+  </Tab>
+  <Tab title="Text + style">
+    ```python
+    import torchaudio
+    from audiocraft.models import MusicGen
+    from audiocraft.data.audio import audio_write
+
+    model = MusicGen.get_pretrained('facebook/musicgen-style')
+    model.set_generation_params(
+        duration=8,
+        use_sampling=True,
+        top_k=250,
+        cfg_coef=3.,
+        cfg_coef_beta=5.,  # required for text+style double CFG
+    )
+    model.set_style_conditioner_params(eval_q=1, excerpt_length=3.)
+
+    melody, sr = torchaudio.load('./assets/electronic.mp3')
+    wav = model.generate_with_chroma(
+        descriptions=["8-bit old video game music"],
+        melody_wavs=melody[None].expand(3, -1, -1),
+        melody_sample_rate=sr,
+    )
+
+    for idx, one_wav in enumerate(wav):
+        audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+    ```
+  </Tab>
+</Tabs>
+
+### `set_style_conditioner_params`
+
+```python
+def set_style_conditioner_params(
+    eval_q: int = 3,
+    excerpt_length: float = 3.0,
+    ds_factor: Optional[int] = None,
+    encodec_n_q: Optional[int] = None,
+) -> None
+```
+
+<ParamField path="body.eval_q" type="number" default="3">
+  Number of residual quantization streams used to quantize the style condition (1–6). Lower values create a narrower information bottleneck, reducing adherence to the audio style.
+</ParamField>
+
+<ParamField path="body.excerpt_length" type="number" default="3.0">
+  Length in seconds of the excerpt extracted from the style conditioning audio. Must be between 1.5 and 4.5 seconds, and no longer than the provided audio clip.
+</ParamField>
+
+<Warning>
+  `set_style_conditioner_params` only works with `facebook/musicgen-style`. Calling it on other MusicGen models raises an `AssertionError`.
+</Warning>

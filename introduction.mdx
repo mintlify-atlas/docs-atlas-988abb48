@@ -1,0 +1,59 @@
+---
+title: "Introduction to AudioCraft by Meta AI"
+description: "AudioCraft is a PyTorch library for deep learning research on audio generation, featuring MusicGen, AudioGen, EnCodec, MAGNeT, and more."
+---
+
+AudioCraft is a PyTorch library from Meta AI Research for deep learning research on audio generation. It provides inference and training code for state-of-the-art generative models that produce high-quality audio — music composed from text descriptions, realistic sound effects, efficient neural audio compression, and proactive audio watermarking. AudioCraft is designed to be both a research platform and a practical toolkit, giving you access to pretrained models as well as the full training pipelines used to create them.
+
+## What AudioCraft does
+
+At its core, AudioCraft bridges the gap between text and audio. You describe what you want in plain language — "upbeat jazz with a piano solo" or "footsteps on gravel in a forest" — and the models generate audio that matches your description. The library covers the entire audio generation pipeline: tokenizing audio into discrete representations with EnCodec, generating those tokens with a language model, and decoding them back into high-fidelity waveforms.
+
+AudioCraft version `1.4.0a2` ships training and inference code for the following models:
+
+## Model family
+
+<CardGroup cols={2}>
+  <Card title="MusicGen" icon="music" href="/models/musicgen">
+    A state-of-the-art controllable text-to-music model. Supports text-only generation, melody conditioning via chromagram, and style transfer. Available in small (300 M), medium (1.5 B), melody (1.5 B), and large (3.3 B) variants.
+  </Card>
+  <Card title="AudioGen" icon="waveform" href="/models/audiogen">
+    A state-of-the-art text-to-sound model for generating environmental sounds, sound effects, and ambient audio from text descriptions.
+  </Card>
+  <Card title="EnCodec" icon="compress" href="/models/encodec">
+    A high-fidelity neural audio codec that compresses audio into discrete tokens. EnCodec serves as the shared tokenizer for MusicGen and AudioGen, enabling the language-model-based generation pipeline.
+  </Card>
+  <Card title="MAGNeT" icon="bolt" href="/models/magnet">
+    A non-autoregressive masked generation model for text-to-music and text-to-sound. MAGNeT generates audio in parallel rather than token-by-token, trading some quality for significantly faster inference.
+  </Card>
+  <Card title="Multi Band Diffusion" icon="wave-sine" href="/models/multiband-diffusion">
+    An EnCodec-compatible decoder that uses diffusion to reconstruct audio from discrete tokens. It reduces the perceptual artifacts that can appear with adversarial decoders, improving overall audio quality.
+  </Card>
+  <Card title="AudioSeal" icon="shield" href="/models/audioseal">
+    A proactive, localized audio watermarking model. AudioSeal embeds an imperceptible watermark into generated audio and provides a fast binary detector that can identify watermarked segments at the sample level.
+  </Card>
+  <Card title="JASCO" icon="sliders" href="/models/jasco">
+    A high-quality text-to-music model with joint audio and symbolic conditioning. JASCO accepts chords, melody, and drum tracks alongside text descriptions to give you fine-grained temporal control over generated music.
+  </Card>
+</CardGroup>
+
+## Key architectural concepts
+
+**EnCodec tokenization.** All autoregressive models in AudioCraft (MusicGen, AudioGen) rely on EnCodec to convert continuous audio waveforms into sequences of discrete tokens through residual vector quantization. This lets a standard language model operate over audio the same way it would over text, with EnCodec's decoder reconstructing the final waveform from the generated token sequences.
+
+**Language-model-based generation.** MusicGen and AudioGen use a transformer language model (`LMModel`) conditioned on text embeddings. At inference time, the model autoregressively samples tokens, which are then decoded by EnCodec into audio. Classifier-free guidance (`cfg_coef`) controls how strongly the output adheres to the text condition.
+
+**Conditioning types.** MusicGen supports text conditioning (all variants) and melody conditioning via chromagram features (`generate_with_chroma` on the `musicgen-melody` model). JASCO extends this further with symbolic conditions such as chord progressions and drum tracks for temporally precise control.
+
+## Licensing
+
+<Note>
+  AudioCraft uses a split licensing model. The code and the model weights are under different terms.
+</Note>
+
+| Component | License |
+|---|---|
+| Library code (this repository) | MIT |
+| Pretrained model weights | CC-BY-NC 4.0 (non-commercial use only) |
+
+The MIT license covers all source code in the repository. The CC-BY-NC 4.0 license applies to the pretrained weights distributed through Hugging Face. If you are building a commercial product, you may use the training code to train your own models, but you may not use the released pretrained weights directly.

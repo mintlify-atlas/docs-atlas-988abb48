@@ -1,0 +1,263 @@
+---
+title: "AudioCraft Dataset Setup and Manifest Format"
+description: "Set up audio datasets for AudioCraft training: JSONL manifest format, datasource YAML config, MusicDataset sidecars, and manifest generation commands."
+---
+
+AudioCraft uses a manifest-based dataset system that separates file discovery from training. Instead of scanning directories at runtime, you pre-compute metadata about your audio files into compact JSON manifest files, then point your training configuration to those manifests. This design supports very large datasets efficiently and makes it easy to switch between different dataset splits without changing any training code.
+
+## Manifest File Format
+
+Manifest files are newline-delimited JSON (JSONL) files, one JSON object per line. They can be uncompressed (`data.jsonl`) or gzip-compressed (`data.jsonl.gz`). Each line describes a single audio file using the `AudioMeta` dataclass fields:
+
+```json
+{"path": "/data/audio/track001.mp3", "duration": 180.5, "sample_rate": 44100, "amplitude": null, "weight": null, "info_path": null}
+{"path": "/data/audio/track002.flac", "duration": 240.0, "sample_rate": 44100, "amplitude": null, "weight": null, "info_path": null}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `path` | `str` | Absolute path to the audio file |
+| `duration` | `float` | Duration of the audio in seconds |
+| `sample_rate` | `int` | Sample rate of the audio file |
+| `amplitude` | `float \| null` | Peak amplitude (optional, used for normalization-aware sampling) |
+| `weight` | `float \| null` | Sampling weight (optional, used for weighted dataset mixing) |
+| `info_path` | `str \| null` | Path inside a zip archive for auxiliary info (optional) |
+
+<Note>
+The supported audio extensions are `.wav`, `.mp3`, `.flac`, `.ogg`, and `.m4a`. Dora resolves relative paths in manifests against the git repository root automatically, so you can store relative paths in your manifests for portability.
+</Note>
+
+---
+
+## Datasource Configuration
+
+Each dataset is registered in the `config/dset/` group as a YAML file. A **datasource** maps each training stage to a directory containing manifest files, and specifies constraints like maximum sample rate and channel count.
+
+```yaml
+# config/dset/audio/example.yaml
+# @package __global__
+
+datasource:
+  max_sample_rate: 44100
+  max_channels: 2
+
+  train: egs/example
+  valid: egs/example
+  evaluate: egs/example
+  generate: egs/example
+```
+
+Each value under `train`, `valid`, `evaluate`, and `generate` is a path to a directory. AudioCraft looks for `data.jsonl` or `data.jsonl.gz` files inside that directory. For proper datasets, you should create separate manifests for each split and point each key to the appropriate directory:
+
+```yaml
+# config/dset/audio/my_dataset.yaml
+# @package __global__
+
+datasource:
+  max_sample_rate: 44100
+  max_channels: 2
+
+  train: egs/my_dataset/train
+  valid: egs/my_dataset/valid
+  evaluate: egs/my_dataset/test
+  generate: egs/my_dataset/test
+```
+
+To use a datasource in a training run, pass the `dset` argument matching the YAML filename:
+
+```bash
+dora run solver=musicgen/debug dset=audio/my_dataset
+```
+
+---
+
+## The `egs/` Directory
+
+By convention, AudioCraft stores all manifest files under an `egs/` directory at the repository root:
+
+```
+egs/
+  example/
+    data.jsonl        # example dataset manifest (uncompressed)
+  my_dataset/
+    train/
+      data.jsonl.gz   # training split (compressed)
+    valid/
+      data.jsonl.gz
+    test/
+      data.jsonl.gz
+```
+
+The repository ships with a working example dataset and its manifest at `egs/example/data.jsonl`, which corresponds to the audio files under `dataset/example/`.
+
+---
+
+## Creating Manifest Files
+
+AudioCraft provides a command-line tool to generate manifest files by scanning a folder for audio files:
+
+<Steps>
+  <Step title="Generate a manifest from an audio folder">
+    Run the `audio_dataset` module as a script, pointing it to your audio directory and the output manifest path:
+
+    ```bash
+    python -m audiocraft.data.audio_dataset <path_to_audio_folder> egs/my_dataset/train/data.jsonl.gz
+    ```
+
+    For the built-in example dataset (no compression):
+
+    ```bash
+    python -m audiocraft.data.audio_dataset dataset/example egs/example/data.jsonl
+    ```
+
+    See all available options:
+
+    ```bash
+    python -m audiocraft.data.audio_dataset --help
+    ```
+  </Step>
+  <Step title="Create separate manifests for each split">
+    For a proper training setup, generate manifests for each of your train, valid, and test directories:
+
+    ```bash
+    python -m audiocraft.data.audio_dataset /data/audio/train egs/my_dataset/train/data.jsonl.gz
+    python -m audiocraft.data.audio_dataset /data/audio/valid egs/my_dataset/valid/data.jsonl.gz
+    python -m audiocraft.data.audio_dataset /data/audio/test  egs/my_dataset/test/data.jsonl.gz
+    ```
+  </Step>
+  <Step title="Register the dataset in config/dset/">
+    Create a YAML datasource config file as shown above and use it with `dset=audio/my_dataset` when launching training.
+  </Step>
+</Steps>
+
+---
+
+## Dataset Classes
+
+AudioCraft provides three dataset classes that build on top of the manifest system, each adding progressively more metadata support:
+
+<CardGroup cols={2}>
+  <Card title="AudioDataset" icon="file-audio">
+    Base class. Loads audio segments from a manifest and applies resampling, channel normalization, and random segment sampling. Used by `CompressionSolver` and as a base for all other datasets.
+  </Card>
+  <Card title="MusicDataset" icon="music">
+    Extends `AudioDataset` with music-specific metadata (description, genre, artist, BPM, etc.). Used by `MusicGenSolver`. Requires a JSON sidecar file alongside each audio file.
+  </Card>
+  <Card title="SoundDataset" icon="waveform">
+    Extends `AudioDataset` with text description metadata. Used by `AudioGenSolver`. Also supports an `external_metadata_source` folder containing JSON files by filename.
+  </Card>
+  <Card title="InfoAudioDataset" icon="circle-info">
+    Abstract base for all metadata-aware datasets. Implements the `SegmentWithAttributes` abstraction required for the conditioning system.
+  </Card>
+</CardGroup>
+
+### AudioDataset Configuration
+
+The dataset behavior is controlled by fields under `dataset` in the solver config:
+
+```yaml
+dataset:
+  batch_size: 128
+  num_workers: 10
+  segment_duration: 30      # Audio segment length in seconds
+  min_segment_ratio: 0.8    # Minimum fraction of segment_duration to accept
+  return_info: true          # Whether to return metadata alongside audio tensors
+  sample_on_duration: true  # Weight sampling by audio duration
+  sample_on_weight: true    # Weight sampling by the 'weight' field in manifests
+  train:
+    num_samples: 1000000    # Steps × batch_size for one epoch
+    shuffle: true
+    shuffle_seed: 0
+  valid:
+    num_samples: 10000
+  generate:
+    num_samples: 50
+    return_info: true
+```
+
+---
+
+## Music-Specific Metadata (MusicDataset)
+
+`MusicDataset` expects a JSON sidecar file alongside each audio file with the same base name and a `.json` extension. For example:
+
+```
+/data/audio/
+  track001.mp3
+  track001.json   ← metadata sidecar
+  track002.flac
+  track002.json
+```
+
+The sidecar JSON contains music-specific attributes used for text conditioning:
+
+```json
+{
+  "title": "Summer Groove",
+  "artist": "Example Artist",
+  "genre": "Pop",
+  "moods": ["happy", "energetic"],
+  "bpm": 128,
+  "key": "C major",
+  "description": "An upbeat pop track with synth leads and driving drums"
+}
+```
+
+<Note>
+The `description` field is used as the primary text condition for MusicGen. MusicGen's T5-based text conditioner encodes this field into a dense embedding used to guide generation. All other fields can be used as additional conditioning attributes if the conditioner configuration supports them.
+</Note>
+
+### SoundDataset Metadata
+
+`SoundDataset` follows the same sidecar pattern. It additionally supports an `external_metadata_source` parameter pointing to a folder of JSON files identified by the audio filename (without path). This allows metadata to be stored separately from the audio files:
+
+```yaml
+# In solver config
+dataset:
+  external_metadata_source: /data/metadata/sound_descriptions/
+```
+
+---
+
+## Example: Setting Up the Example Dataset
+
+The repository includes a ready-to-use example to verify your environment:
+
+<Steps>
+  <Step title="Verify the example manifest exists">
+    The manifest file is already present at `egs/example/data.jsonl`. It references audio files from the `dataset/example/` directory.
+
+    ```bash
+    ls egs/example/
+    # data.jsonl
+    ```
+  </Step>
+  <Step title="Run training with the example dataset">
+    Use the debug solver configuration, which is already configured to use `dset=audio/example`:
+
+    ```bash
+    dora run solver=musicgen/debug
+    ```
+
+    The debug config uses `dataset.batch_size=4` and `optim.epochs=2` for a quick smoke-test.
+  </Step>
+  <Step title="Regenerate the manifest if needed">
+    If you need to recreate the example manifest:
+
+    ```bash
+    python -m audiocraft.data.audio_dataset dataset/example egs/example/data.jsonl
+    ```
+  </Step>
+</Steps>
+
+<AccordionGroup>
+  <Accordion title="Why use manifest files instead of scanning directories at runtime?">
+    Manifest files make dataset loading deterministic and fast. With millions of audio files, scanning a filesystem at every training run is slow and non-reproducible. Manifests also allow precise control over which files are in each split, custom sampling weights, and sharing dataset splits across experiments without copying audio files.
+  </Accordion>
+  <Accordion title="Can I mix multiple datasets?">
+    Yes. You can combine multiple datasources by creating a manifest that aggregates entries from different audio collections. Adjust the `weight` field per entry or use `sample_on_weight: true` in the dataset config to control the sampling distribution when mixing datasets of different sizes.
+  </Accordion>
+  <Accordion title="What audio formats are supported?">
+    AudioCraft supports `.wav`, `.mp3`, `.flac`, `.ogg`, and `.m4a` files. Audio is resampled on the fly to the target sample rate specified by `sample_rate` in the solver config and clipped to `max_channels` from the datasource config.
+  </Accordion>
+</AccordionGroup>

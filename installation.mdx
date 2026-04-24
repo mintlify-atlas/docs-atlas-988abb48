@@ -1,0 +1,125 @@
+---
+title: "Install AudioCraft: Python, PyTorch, and ffmpeg"
+description: "Step-by-step guide to installing AudioCraft with pip, setting up ffmpeg, and configuring the model cache directory for local development."
+---
+
+AudioCraft requires Python 3.9 or later and PyTorch 2.1.0. The library runs on CPU but a GPU with at least 16 GB of VRAM is strongly recommended — medium and large MusicGen models require it for practical inference speeds. The steps below walk you through a clean installation from scratch.
+
+<Note>
+  Install PyTorch before installing AudioCraft. Some dependencies (notably `xformers`) must be compiled against the correct CUDA version of PyTorch. Running `pip install audiocraft` before PyTorch is installed can result in a CPU-only build.
+</Note>
+
+## System requirements
+
+| Requirement | Minimum | Recommended |
+|---|---|---|
+| Python | 3.9 | 3.10 or 3.11 |
+| PyTorch | 2.1.0 | 2.1.0 (pinned) |
+| GPU VRAM | — | 16 GB (for medium/large models) |
+| ffmpeg | required | latest stable |
+
+## Installation
+
+<Steps>
+  <Step title="Install PyTorch">
+    Install PyTorch 2.1.0 with the CUDA variant that matches your system. Skip this step if you already have PyTorch 2.1.0 installed.
+
+    ```bash
+    pip install 'torch==2.1.0'
+    ```
+
+    If you need a specific CUDA version (e.g., CUDA 11.8), visit [pytorch.org/get-started](https://pytorch.org/get-started/locally/) to generate the correct install command for your platform.
+  </Step>
+
+  <Step title="Install setuptools and wheel">
+    Some AudioCraft dependencies require recent versions of `setuptools` and `wheel` to build correctly.
+
+    ```bash
+    pip install setuptools wheel
+    ```
+  </Step>
+
+  <Step title="Install AudioCraft">
+    Choose the installation method that matches your use case:
+
+    <CodeGroup>
+
+    ```bash Stable release
+    pip install -U audiocraft
+    ```
+
+    ```bash Bleeding edge (git)
+    pip install -U git+https://git@github.com/facebookresearch/audiocraft#egg=audiocraft
+    ```
+
+    ```bash Local development (cloned repo)
+    pip install -e .
+    ```
+
+    ```bash Local dev with watermarking support
+    pip install -e '.[wm]'
+    ```
+
+    </CodeGroup>
+
+    Use **stable release** for production or experimentation. Use **bleeding edge** to get the latest commits without cloning. Use **local development** if you want to modify AudioCraft source or run training. The `[wm]` extra installs additional dependencies required to train AudioSeal watermarking models.
+  </Step>
+
+  <Step title="Install ffmpeg">
+    AudioCraft uses ffmpeg for audio I/O. Install it through your system package manager or through Conda:
+
+    <CodeGroup>
+
+    ```bash apt (Debian / Ubuntu)
+    sudo apt-get install ffmpeg
+    ```
+
+    ```bash conda
+    conda install "ffmpeg<5" -c conda-forge
+    ```
+
+    </CodeGroup>
+
+    <Warning>
+      When installing via Conda, pin ffmpeg to a version below 5. Some ffmpeg 5.x builds introduce API changes that break the PyAV bindings AudioCraft depends on.
+    </Warning>
+  </Step>
+
+  <Step title="Verify the installation">
+    Confirm AudioCraft is installed correctly by importing it and printing the version:
+
+    ```python
+    import audiocraft
+    print(audiocraft.__version__)  # should print 1.4.0a2
+    ```
+  </Step>
+</Steps>
+
+## Configuring model storage
+
+By default, AudioCraft downloads pretrained model weights to the standard Hugging Face cache directory (`~/.cache/huggingface/`). You can override this location with an environment variable.
+
+```bash
+export AUDIOCRAFT_CACHE_DIR=/path/to/your/model/cache
+```
+
+Set this variable in your shell profile (`.bashrc`, `.zshrc`) or in your environment before running any AudioCraft code. AudioCraft will download and store model weights at that path.
+
+<Note>
+  The `AUDIOCRAFT_CACHE_DIR` variable controls only AudioCraft model weights. To redirect other Hugging Face model downloads (such as text encoders), set the standard `HF_HOME` or `TRANSFORMERS_CACHE` environment variables. For Demucs weights used by `musicgen-melody`, refer to the [Torch Hub documentation](https://pytorch.org/docs/stable/hub.html#where-are-my-downloaded-models-saved).
+</Note>
+
+## Key dependencies
+
+The following packages are installed automatically as part of AudioCraft. You do not need to install these manually, but it is useful to know what is included:
+
+| Package | Purpose |
+|---|---|
+| `torchaudio>=2.0.0` | Audio loading and resampling utilities |
+| `transformers>=4.31.0` | Text encoders and Hugging Face model hub integration |
+| `encodec` | Reference EnCodec implementation |
+| `xformers<0.0.23` | Memory-efficient attention (must match your PyTorch CUDA version) |
+| `demucs` | Source separation used by melody conditioning in MusicGen |
+| `av==11.0.0` | PyAV bindings for fast audio file reading via ffmpeg |
+| `hydra-core>=1.1` | Configuration management for training pipelines |
+| `flashy>=0.0.1` | Training loop utilities from Meta AI Research |

@@ -1,0 +1,310 @@
+---
+title: "AudioCraft Training Architecture and Pipelines"
+description: "Learn how AudioCraft's training system works: Solvers, Dora experiment management, YAML config, running training, and exporting trained models."
+---
+
+AudioCraft training pipelines are built on three core libraries: [PyTorch](https://pytorch.org/) for deep learning, [Flashy](https://github.com/facebookresearch/flashy) for training pipeline design, and [Dora](https://github.com/facebookresearch/dora) for experiment management. The system is designed to be research-friendly, giving each solver full ownership of its training loop while sharing a common structure for checkpointing, logging, and configuration.
+
+## The Solver Abstraction
+
+The central concept in AudioCraft training is the **solver**. A solver encapsulates the complete definition of how to train a model for a given task: its datasets, model architecture, optimization criterion, and the logic for each stage of training.
+
+All solvers in AudioCraft inherit from `StandardSolver`, which extends Flashy's `BaseSolver` and provides built-in management of:
+
+- Checkpoint loading and saving across epochs
+- Experiment restoration after interruption
+- Logging to console, TensorBoard, and Weights & Biases
+- Exponential Moving Average (EMA) of model weights
+- Best-state tracking for evaluation
+
+Every solver is expected to implement four training stages. All stages run sequentially each epoch, though `evaluate` and `generate` only run every N epochs as configured.
+
+<CardGroup cols={2}>
+  <Card title="train" icon="arrow-rotate-right">
+    Forward and backward pass on the training split. Runs every epoch for `optim.updates_per_epoch` steps (default: 2000).
+  </Card>
+  <Card title="valid" icon="check">
+    Validation loss on the held-out split. Used to track the best model state via `best_metric_name`.
+  </Card>
+  <Card title="evaluate" icon="chart-bar">
+    Objective metrics such as FAD, KLD, SI-SNR, and ViSQOL. Controlled by `evaluate.every`.
+  </Card>
+  <Card title="generate" icon="music">
+    Audio sample generation saved to disk for listening. Controlled by `generate.every`.
+  </Card>
+</CardGroup>
+
+### Implementing a Custom Solver
+
+To create a solver for a new task, extend `StandardSolver` and implement the required methods:
+
+```python
+from audiocraft.solvers import base
+from audiocraft import optim
+import omegaconf
+import torch
+
+class MyNewSolver(base.StandardSolver):
+
+    def __init__(self, cfg: omegaconf.DictConfig):
+        super().__init__(cfg)
+        self.criterion = torch.nn.L1Loss()
+
+    def best_metric(self):
+        # Specify which metric to use for best-state tracking
+        return 'loss'
+
+    def build_model(self):
+        # Instantiate model and optimizer; called by StandardSolver.__init__
+        self.model = ...
+        self.optimizer = optim.build_optimizer(self.model.parameters(), self.cfg.optim)
+        # Register objects to include in checkpoints
+        self.register_stateful('model', 'optimizer')
+        # Keep the best model state based on validation metric
+        self.register_best('model')
+        # Optionally wrap model in EMA
+        self.register_ema('model')
+
+    def build_dataloaders(self):
+        # Instantiate dataloaders for all splits
+        self.dataloaders = ...
+
+    def run_step(self, idx: int, batch, metrics: dict):
+        """One training or validation step on a single batch."""
+        ...
+
+    def evaluate(self):
+        """Evaluation stage: compute objective metrics."""
+        ...
+
+    def generate(self):
+        """Generation stage: produce audio samples."""
+        ...
+```
+
+### About Epochs
+
+An epoch in AudioCraft does not necessarily mean one full pass over the dataset. Instead, it represents the smallest unit of computation between checkpoints — typically around 30 minutes of GPU time. The train stage runs for `optim.updates_per_epoch` steps (default: `2000`). Validation runs every epoch; evaluation and generation run every `evaluate.every` and `generate.every` epochs respectively.
+
+---
+
+## Environment Setup
+
+### Team and Cluster Configuration
+
+AudioCraft uses a team-based configuration system to support multiple clusters and environments. Each team has a YAML file under the `config/teams/` directory. The `default` team ships with the repository:
+
+```yaml
+# config/teams/default.yaml
+default:
+  dora_dir: /tmp/audiocraft_${oc.env:USER}
+  partitions:
+    global: debug
+    team: debug
+  reference_dir: /tmp
+```
+
+<Warning>
+The default `dora_dir` is `/tmp/`, which is only suitable for quick testing. For any serious training run, edit `config/teams/default.yaml` and set `dora_dir` to a persistent path on your cluster.
+</Warning>
+
+Set your team with the `AUDIOCRAFT_TEAM` environment variable:
+
+```bash
+# Persist in your conda environment
+conda env config vars set AUDIOCRAFT_TEAM=default
+
+# Or add to your shell profile
+export AUDIOCRAFT_TEAM=default
+```
+
+The cluster is detected automatically, but you can override it:
+
+```bash
+export AUDIOCRAFT_CLUSTER=my_cluster
+```
+
+### Overriding Environment Variables
+
+You can bypass team configuration entirely using these environment variables:
+
+| Variable | Description |
+|---|---|
+| `AUDIOCRAFT_CONFIG` | Absolute path to a custom team config YAML file |
+| `AUDIOCRAFT_DORA_DIR` | Override the Dora experiment output directory |
+| `AUDIOCRAFT_REFERENCE_DIR` | Override the shared reference directory (replaces `//reference/` prefix in configs) |
+
+The `//reference/` symbol in YAML configs is resolved against `AUDIOCRAFT_REFERENCE_DIR` and is used to share model checkpoints (for evaluation baselines, pretrained weights, etc.) across clusters.
+
+---
+
+## Configuration System
+
+AudioCraft uses [Hydra](https://hydra.cc/) and [omegaconf](https://omegaconf.readthedocs.io/) to compose hierarchical YAML configurations. The `config/` directory is organized into groups:
+
+```
+config/
+  config.yaml          # Root configuration, composes all groups
+  conditioner/         # Conditioning module configurations
+  dset/                # Dataset source definitions (paths, splits)
+  model/               # Model architecture configurations
+  solver/              # Solver configurations per task
+  teams/               # Cluster and environment configurations
+```
+
+The root `config.yaml` composes the groups. Solver-specific defaults live under `config/solver/<task>/default.yaml`, and the shared base is `config/solver/default.yaml`.
+
+<Warning>
+Never edit the default YAML files directly. Dora computes experiment signatures as a delta from the base config. Editing defaults causes existing experiment signatures to become inconsistent with their actual hyperparameters. Always create new config files in the appropriate group directory.
+</Warning>
+
+### Key Configuration Fields
+
+```yaml
+# config/solver/default.yaml (shared across all solvers)
+optim:
+  epochs: ???              # Total number of epochs
+  updates_per_epoch: null  # Steps per epoch (null = full dataset pass)
+  lr: ???                  # Learning rate
+  optimizer: ???           # Optimizer name (e.g., adamw)
+  ema:
+    use: false             # Whether to use EMA
+    decay: 0.99            # EMA decay factor
+
+evaluate:
+  every: null              # Run evaluation every N epochs
+  metrics:
+    base: true             # Run default evaluation metrics
+
+generate:
+  every: null              # Run generation every N epochs
+  lm:
+    use_sampling: false    # Enable sampling-based generation
+    temp: 1.0              # Sampling temperature
+    top_k: 0               # Top-k sampling (0 = disabled)
+    top_p: 0.0             # Top-p / nucleus sampling (0.0 = disabled)
+```
+
+---
+
+## Running Experiments with Dora
+
+[Dora](https://github.com/facebookresearch/dora) is the experiment manager for AudioCraft. Each unique set of hyperparameters is called an **XP** and is identified by a short hash signature (e.g., `9357e12e`). Dora stores all XP outputs under `<dora_dir>/<user>/experiments/audiocraft/outputs/`.
+
+### Launching Jobs
+
+<Steps>
+  <Step title="Run locally with dora run">
+    Launch a training run directly on the current machine:
+
+    ```bash
+    # Run the MusicGen debug configuration
+    dora run solver=musicgen/debug
+
+    # Run the compression (EnCodec) debug configuration
+    dora run solver=compression/debug
+    ```
+  </Step>
+  <Step title="Run on a Slurm cluster with dora grid">
+    For scheduled cluster jobs, use Dora grids. A grid is a Python file that defines a sweep of hyperparameters:
+
+    ```bash
+    # Run all XPs defined in audiocraft/grids/my_folder/my_grid.py
+    dora grid my_folder.my_grid
+
+    # Dry run: initialize the XP database without scheduling jobs
+    dora grid my_folder.my_grid --dry_run --init
+    ```
+  </Step>
+  <Step title="Override hyperparameters on the command line">
+    Pass Hydra overrides directly to modify any config value:
+
+    ```bash
+    # Change batch size and learning rate
+    dora run solver=musicgen/debug dataset.batch_size=8 optim.lr=5e-5
+    ```
+  </Step>
+</Steps>
+
+### Managing XPs
+
+```bash
+# Show the full config for a specific XP by its signature
+dora info -f 81de367c
+
+# Re-run an XP by its signature (with all GPUs)
+dora run -d -f 81de367c
+
+# Start from an existing XP config but override parameters (creates new XP)
+dora run -d -f 81de367c dataset.batch_size=32
+
+# Tail the logs of a running XP
+dora info -f 81de367c -t
+
+# Clear and restart an XP from scratch
+dora run -f 81de367c --clear
+
+# Clear all XPs in a grid and restart
+dora grid my_folder.my_grid --clear
+```
+
+<Note>
+You can safely interrupt and resume a training run. Dora reuses the XP folder based on its signature, so it automatically picks up from the latest checkpoint.
+</Note>
+
+---
+
+## Using Pretrained Models as Starting Points
+
+To fine-tune or continue from a pretrained model, use the `continue_from` configuration argument. AudioCraft supports two forms:
+
+<CodeGroup>
+
+```bash Pretrained model by name
+# Use a named pretrained model (e.g., from the model hub)
+dora run solver=compression/debug continue_from=//pretrained/facebook/encodec_32khz
+```
+
+```bash Checkpoint by Dora signature
+# Continue from a specific XP checkpoint
+dora run solver=musicgen/debug continue_from=81de367c
+```
+
+```bash Checkpoint by file path
+# Continue from an explicit checkpoint path
+dora run solver=musicgen/debug continue_from=/path/to/checkpoint.th
+```
+
+</CodeGroup>
+
+The `//pretrained/` prefix triggers the solver's `load_from_pretrained` method. For `CompressionSolver`, this loads the named `EncodecModel`; for `MusicGenSolver`, it loads the language model weights from the model hub. When loading from a different XP or pretrained source, only the best model state is restored — the optimizer and training history are not transferred.
+
+---
+
+## Exporting Models
+
+After training, models can be loaded from a Dora XP for inference or export using the `get_solver_from_sig` utility:
+
+```python
+from audiocraft import train
+
+# Load a trained solver ready for single-GPU evaluation
+solver = train.get_solver_from_sig(
+    sig='81de367c',
+    load_best=True,
+    disable_fsdp=True,
+    ignore_state_keys=['optimizer', 'ema'],
+)
+solver.model.eval()
+```
+
+For `CompressionSolver`, the static `model_from_checkpoint` method loads only the compression model:
+
+```python
+from audiocraft.solvers.compression import CompressionSolver
+
+model = CompressionSolver.model_from_checkpoint(
+    checkpoint_path='//pretrained/facebook/encodec_32khz',
+    device='cuda',
+)
+```

@@ -1,97 +1,86 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "AudioCraft: Deep Learning Audio Generation"
+description: "AudioCraft is a PyTorch library for audio generation research, featuring MusicGen, AudioGen, EnCodec, and more state-of-the-art models from Meta AI."
 ---
 
-## Setting up
+AudioCraft is a PyTorch library from Meta AI Research for deep learning research on audio generation. It provides inference and training code for state-of-the-art generative models that produce high-quality audio — from music composed from text descriptions to realistic sound effects and efficient audio compression.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install AudioCraft and set up your Python environment with PyTorch and GPU support.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Generate your first audio sample in minutes using a pretrained model.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="MusicGen" icon="music" href="/models/musicgen">
+    Text-to-music generation with optional melody conditioning across multiple model sizes.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="AudioGen" icon="waveform" href="/models/audiogen">
+    Text-to-sound generation for environmental sounds, effects, and ambient audio.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Model family
 
-Everything you need to create world-class documentation.
+AudioCraft gives you access to a family of models covering the full audio generation pipeline:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={2}>
+  <Card title="EnCodec" icon="compress" href="/models/encodec">
+    High-fidelity neural audio codec for compression and tokenization.
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="MAGNeT" icon="bolt" href="/models/magnet">
+    Non-autoregressive masked generation for fast text-to-music and text-to-sound.
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="Multi Band Diffusion" icon="wave-sine" href="/models/multiband-diffusion">
+    Diffusion-based decoder compatible with EnCodec for higher perceptual quality.
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
+  <Card title="AudioSeal" icon="shield" href="/models/audioseal">
+    Proactive localized audio watermarking with robust detection.
   </Card>
-</Columns>
+  <Card title="JASCO" icon="sliders" href="/models/jasco">
+    Temporally controlled music generation conditioned on chords, melodies, and drums.
+  </Card>
+  <Card title="Training Pipelines" icon="graduation-cap" href="/training/overview">
+    Research-friendly pipelines built on PyTorch, Flashy, and Dora.
+  </Card>
+</CardGroup>
 
-## Need inspiration?
+## Get started in three steps
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<Steps>
+  <Step title="Install AudioCraft">
+    Install the library with pip. A GPU with at least 16 GB of VRAM is recommended for medium-sized models.
+
+    ```bash
+    pip install torch==2.1.0
+    pip install -U audiocraft
+    ```
+  </Step>
+  <Step title="Load a pretrained model">
+    Load a pretrained MusicGen model from Hugging Face — no additional configuration required.
+
+    ```python
+    from audiocraft.models import MusicGen
+    model = MusicGen.get_pretrained('facebook/musicgen-melody')
+    model.set_generation_params(duration=8)
+    ```
+  </Step>
+  <Step title="Generate audio">
+    Pass text descriptions to generate audio samples and write them to WAV files.
+
+    ```python
+    from audiocraft.data.audio import audio_write
+
+    descriptions = ['happy rock', 'energetic EDM', 'sad jazz']
+    wav = model.generate(descriptions)
+
+    for idx, one_wav in enumerate(wav):
+        audio_write(f'{idx}', one_wav.cpu(), model.sample_rate,
+                    strategy="loudness", loudness_compressor=True)
+    ```
+  </Step>
+</Steps>
+
+<Note>
+  AudioCraft model weights are released under the CC-BY-NC 4.0 license. The library code is MIT licensed. See the [FAQ](/reference/faq) for details on licensing and model storage locations.
+</Note>

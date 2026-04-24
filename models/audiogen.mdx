@@ -1,0 +1,151 @@
+---
+title: 'AudioGen: Text-to-Sound Effects Model for AudioCraft'
+description: 'Generate environmental sounds and audio effects from text descriptions using AudioGen, a 1.5B autoregressive Transformer trained on 16kHz audio.'
+---
+
+AudioGen is a text-to-sound model that generates environmental sounds and audio effects from text descriptions. It uses the same autoregressive language model architecture as [MusicGen](/models/musicgen) but operates over a 16kHz [EnCodec](/models/encodec) tokenizer with 4 codebooks sampled at 50 Hz. This configuration achieves audio quality comparable to the original AudioGen publication while offering faster generation thanks to the lower frame rate. AudioGen is purpose-built for sound effects — think footsteps, sirens, animal calls, and ambient soundscapes — rather than music.
+
+<Note>
+  The AudioGen model provided in AudioCraft is a reimplementation of the original architecture described in the AudioGen publication. It is not identical to the model used to report numbers in the paper. Refer to the model card for details on the architectural differences.
+</Note>
+
+## Pretrained models
+
+<CardGroup cols={2}>
+  <Card title="audiogen-medium" icon="microchip">
+    **1.5B parameters.** The only available pretrained checkpoint. Text-to-sound, 16kHz output. Requires a GPU with at least 16 GB of memory.
+  </Card>
+</CardGroup>
+
+## Quick start
+
+<Steps>
+  <Step title="Install AudioCraft">
+    ```bash
+    pip install audiocraft
+    ```
+  </Step>
+  <Step title="Load the pretrained model">
+    ```python
+    from audiocraft.models import AudioGen
+
+    model = AudioGen.get_pretrained('facebook/audiogen-medium')
+    ```
+  </Step>
+  <Step title="Generate sound effects">
+    ```python
+    import torchaudio
+    from audiocraft.models import AudioGen
+    from audiocraft.data.audio import audio_write
+
+    model = AudioGen.get_pretrained('facebook/audiogen-medium')
+    model.set_generation_params(duration=5)  # generate 5 seconds.
+    descriptions = ['dog barking', 'sirene of an emergency vehicle', 'footsteps in a corridor']
+    wav = model.generate(descriptions)  # generates 3 samples.
+
+    for idx, one_wav in enumerate(wav):
+        # Will save under {idx}.wav, with loudness normalization at -14 db LUFS.
+        audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+    ```
+  </Step>
+</Steps>
+
+## API reference
+
+### `AudioGen.get_pretrained`
+
+```python
+@staticmethod
+def get_pretrained(name: str = 'facebook/audiogen-medium', device=None) -> AudioGen
+```
+
+Load a pretrained AudioGen model by Hugging Face Hub name or local checkpoint path. CUDA is used automatically when available.
+
+### `set_generation_params`
+
+```python
+def set_generation_params(
+    use_sampling: bool = True,
+    top_k: int = 250,
+    top_p: float = 0.0,
+    temperature: float = 1.0,
+    duration: float = 10.0,
+    cfg_coef: float = 3.0,
+    two_step_cfg: bool = False,
+    extend_stride: float = 2,
+)
+```
+
+<ParamField path="body.use_sampling" type="boolean" default="true">
+  Use sampling if `True`, else use argmax (greedy) decoding.
+</ParamField>
+
+<ParamField path="body.top_k" type="number" default="250">
+  Top-k value for sampling. Only used when `use_sampling` is `True`.
+</ParamField>
+
+<ParamField path="body.top_p" type="number" default="0.0">
+  Nucleus (top-p) sampling threshold. When non-zero, overrides `top_k`.
+</ParamField>
+
+<ParamField path="body.temperature" type="number" default="1.0">
+  Softmax temperature for sampling. Higher values produce more varied output.
+</ParamField>
+
+<ParamField path="body.duration" type="number" default="10.0">
+  Duration of the generated waveform in seconds. AudioGen defaults to 10 seconds (vs. 30 for MusicGen).
+</ParamField>
+
+<ParamField path="body.cfg_coef" type="number" default="3.0">
+  Classifier-free guidance coefficient. Higher values push the output closer to the text condition.
+</ParamField>
+
+<ParamField path="body.extend_stride" type="number" default="2">
+  Stride in seconds between successive generation windows when generating audio longer than `max_duration`. AudioGen defaults to 2 seconds to preserve acoustic context between short sound events.
+</ParamField>
+
+### `generate`
+
+```python
+def generate(descriptions: List[str], progress: bool = False, return_tokens: bool = False) -> torch.Tensor
+```
+
+Generate a batch of sound effect waveforms conditioned on text descriptions. Returns a tensor of shape `[B, C, T]`.
+
+### `generate_unconditional`
+
+```python
+def generate_unconditional(num_samples: int, progress: bool = False, return_tokens: bool = False) -> torch.Tensor
+```
+
+Generate audio samples without any text conditioning.
+
+### `generate_continuation`
+
+```python
+def generate_continuation(
+    prompt: torch.Tensor,
+    prompt_sample_rate: int,
+    descriptions: Optional[List[Optional[str]]] = None,
+    progress: bool = False,
+    return_tokens: bool = False,
+) -> torch.Tensor
+```
+
+Continue an audio prompt, optionally guided by text descriptions. `prompt` should be a waveform tensor of shape `[B, C, T]` or `[C, T]` for a single sample.
+
+## Comparison with MusicGen
+
+AudioGen and MusicGen share the same underlying language model architecture. The key differences are:
+
+| Property | AudioGen | MusicGen |
+|---|---|---|
+| Task | Text-to-sound effects | Text-to-music |
+| Sample rate | 16kHz | 32kHz |
+| Melody conditioning | Not supported | Supported (melody models) |
+| Default duration | 10 seconds | 30 seconds |
+| Available checkpoints | 1 (medium) | 10 (small, medium, large, melody, stereo variants) |
+
+<Tip>
+  Because AudioGen does not support waveform conditioning, calling `generate_with_chroma` (available on `MusicGen`) is not available on `AudioGen`. Only `generate`, `generate_unconditional`, and `generate_continuation` are supported.
+</Tip>

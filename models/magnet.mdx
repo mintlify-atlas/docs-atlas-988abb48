@@ -1,0 +1,166 @@
+---
+title: 'MAGNeT: Masked Non-Autoregressive Audio Generation'
+description: 'Generate music and sound effects faster than autoregressive models with MAGNeT, a masked generative Transformer that decodes audio sequences in parallel.'
+---
+
+MAGNeT (Masked Audio Generation using a Single Non-Autoregressive Transformer) generates high-quality audio from text descriptions using a masked generative approach rather than the left-to-right autoregressive decoding used by [MusicGen](/models/musicgen) and [AudioGen](/models/audiogen). MAGNeT operates over a 32kHz [EnCodec](/models/encodec) tokenizer with 4 codebooks at 50 Hz, but instead of predicting one token at a time, it iteratively unmasks tokens across the full sequence length — producing audio in a fixed number of decoding passes rather than one pass per frame. This makes generation substantially faster at the cost of some quality compared to autoregressive models.
+
+MAGNeT does not require semantic token conditioning, model cascading, or audio prompting. It is trained on 16,000 hours of licensed music and can also handle text-to-sound-effect generation through the Audio-MAGNeT variant.
+
+## Pretrained models
+
+<CardGroup cols={2}>
+  <Card title="magnet-small-10secs" icon="microchip">
+    **300M parameters.** Text-to-music, generates 10-second samples.
+  </Card>
+  <Card title="magnet-medium-10secs" icon="microchip">
+    **1.5B parameters.** Text-to-music, generates 10-second samples.
+  </Card>
+  <Card title="magnet-small-30secs" icon="microchip">
+    **300M parameters.** Text-to-music, generates 30-second samples.
+  </Card>
+  <Card title="magnet-medium-30secs" icon="microchip">
+    **1.5B parameters.** Text-to-music, generates 30-second samples.
+  </Card>
+  <Card title="audio-magnet-small" icon="volume-high">
+    **300M parameters.** Text-to-sound-effect, generates 10-second samples.
+  </Card>
+  <Card title="audio-magnet-medium" icon="volume-high">
+    **1.5B parameters.** Text-to-sound-effect, generates 10-second samples.
+  </Card>
+</CardGroup>
+
+<Note>
+  MAGNeT generates audio of a **fixed duration** determined by the model's training configuration. Unlike MusicGen, you cannot freely set the output duration — select a model variant (10 seconds or 30 seconds) that matches your needs.
+</Note>
+
+## Quick start
+
+<Steps>
+  <Step title="Install AudioCraft">
+    ```bash
+    pip install audiocraft
+    ```
+  </Step>
+  <Step title="Load a pretrained model">
+    ```python
+    from audiocraft.models import MAGNeT
+
+    model = MAGNeT.get_pretrained('facebook/magnet-small-10secs')
+    ```
+  </Step>
+  <Step title="Generate audio">
+    ```python
+    from audiocraft.models import MAGNeT
+    from audiocraft.data.audio import audio_write
+
+    model = MAGNeT.get_pretrained('facebook/magnet-small-10secs')
+    descriptions = ['disco beat', 'energetic EDM', 'funky groove']
+    wav = model.generate(descriptions)  # generates 3 samples.
+
+    for idx, one_wav in enumerate(wav):
+        # Will save under {idx}.wav, with loudness normalization at -14 db LUFS.
+        audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+    ```
+  </Step>
+</Steps>
+
+## API reference
+
+### `MAGNeT.get_pretrained`
+
+```python
+@staticmethod
+def get_pretrained(name: str = 'facebook/magnet-small-10secs', device=None) -> MAGNeT
+```
+
+Load a pretrained MAGNeT model by Hugging Face Hub name or local checkpoint path. CUDA is used automatically when available.
+
+### `set_generation_params`
+
+```python
+def set_generation_params(
+    use_sampling: bool = True,
+    top_k: int = 0,
+    top_p: float = 0.9,
+    temperature: float = 3.0,
+    max_cfg_coef: float = 10.0,
+    min_cfg_coef: float = 1.0,
+    decoding_steps: List[int] = [20, 10, 10, 10],
+    span_arrangement: str = 'nonoverlap',
+)
+```
+
+MAGNeT's generation parameters differ substantially from MusicGen because the decoding process is iterative masking rather than autoregressive sampling.
+
+<ParamField path="body.use_sampling" type="boolean" default="true">
+  Use sampling during unmasking if `True`, else use argmax decoding.
+</ParamField>
+
+<ParamField path="body.top_k" type="number" default="0">
+  Top-k value for sampling. `0` disables top-k filtering.
+</ParamField>
+
+<ParamField path="body.top_p" type="number" default="0.9">
+  Nucleus (top-p) sampling threshold applied during masked token prediction.
+</ParamField>
+
+<ParamField path="body.temperature" type="number" default="3.0">
+  Initial softmax temperature. MAGNeT uses a higher default than MusicGen because temperature is annealed across decoding steps.
+</ParamField>
+
+<ParamField path="body.max_cfg_coef" type="number" default="10.0">
+  Starting classifier-free guidance coefficient at the beginning of the decoding schedule.
+</ParamField>
+
+<ParamField path="body.min_cfg_coef" type="number" default="1.0">
+  Ending classifier-free guidance coefficient after annealing through all decoding steps.
+</ParamField>
+
+<ParamField path="body.decoding_steps" type="number[]" default="[20, 10, 10, 10]">
+  Number of iterative unmasking steps per RVQ codebook. The list length must match the number of codebooks (4 for music models). More steps generally improve quality at the cost of speed.
+</ParamField>
+
+<ParamField path="body.span_arrangement" type="string" default="nonoverlap">
+  Masking span strategy. `"nonoverlap"` uses non-overlapping spans; `"stride1"` uses overlapping spans with stride 1.
+</ParamField>
+
+### `generate`
+
+```python
+def generate(descriptions: List[str], progress: bool = False, return_tokens: bool = False) -> torch.Tensor
+```
+
+Generate a batch of audio waveforms conditioned on text descriptions using the masked generative process. Returns a tensor of shape `[B, C, T]`.
+
+## MAGNeT vs. MusicGen
+
+| Property | MAGNeT | MusicGen |
+|---|---|---|
+| Decoding strategy | Non-autoregressive (masked) | Autoregressive (left-to-right) |
+| Generation speed | Faster | Slower |
+| Output duration | Fixed by model config | Configurable up to max_duration |
+| Melody conditioning | Not supported | Supported (melody models) |
+| Sampling parameters | CFG annealing, decoding steps | top_k, top_p, temperature |
+| Music models | 4 checkpoints | 10 checkpoints (incl. stereo) |
+| Sound effect models | 2 checkpoints (Audio-MAGNeT) | — (use AudioGen instead) |
+
+<Tip>
+  For rapid prototyping or batch generation where speed matters more than maximum quality, MAGNeT's non-autoregressive approach makes it significantly faster than MusicGen, especially at longer durations.
+</Tip>
+
+## Sound effect generation with Audio-MAGNeT
+
+The `facebook/audio-magnet-small` and `facebook/audio-magnet-medium` checkpoints apply the same non-autoregressive masked generation approach to environmental sounds and audio effects, using a 16kHz EnCodec tokenizer.
+
+```python
+from audiocraft.models import MAGNeT
+from audiocraft.data.audio import audio_write
+
+model = MAGNeT.get_pretrained('facebook/audio-magnet-medium')
+descriptions = ['thunderstorm with heavy rain', 'busy city street at noon', 'crackling fireplace']
+wav = model.generate(descriptions)
+
+for idx, one_wav in enumerate(wav):
+    audio_write(f'{idx}', one_wav.cpu(), model.sample_rate, strategy="loudness", loudness_compressor=True)
+```

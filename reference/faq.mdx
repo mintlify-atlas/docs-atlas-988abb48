@@ -1,0 +1,231 @@
+---
+title: 'AudioCraft FAQ: Common Questions and Answers'
+description: 'Answers to common questions about AudioCraft: model storage, GPU requirements, licensing, Windows support, sampling parameters, and training setup.'
+---
+
+This page collects frequently asked questions about the AudioCraft library, its models, and its training infrastructure. Questions are drawn from the main README and the MusicGen documentation. If you have a question not covered here, open an issue on the [AudioCraft GitHub repository](https://github.com/facebookresearch/audiocraft).
+
+<AccordionGroup>
+
+  <Accordion title="Is training code available?">
+    Yes. Training code is provided for the following models:
+
+    - **EnCodec** — neural audio codec training (`audiocraft/solvers/compression.py`)
+    - **MusicGen** — autoregressive text-to-music training (`audiocraft/solvers/musicgen.py`)
+    - **AudioGen** — text-to-sound training
+    - **MultiBandDiffusion** — diffusion-based decoder training
+    - **MAGNeT** — non-autoregressive masked generative transformer
+    - **AudioSeal** — audio watermarking model
+    - **JASCO** — joint audio and symbolic conditioning model
+
+    Training pipelines use [Dora](https://github.com/facebookresearch/dora) for experiment management. Refer to the [training documentation](https://github.com/facebookresearch/audiocraft/blob/main/docs/TRAINING.md) for environment setup, configuration references, and example grids.
+
+    <Note>
+      AudioCraft does **not** provide any of the datasets used to train the publicly released models. Dummy datasets with a few examples are included for illustrative purposes only.
+    </Note>
+  </Accordion>
+
+  <Accordion title="Where are model weights stored?">
+    AudioCraft downloads model weights from Hugging Face Hub on first use. The default cache location follows the Hugging Face convention (`~/.cache/huggingface/hub/`).
+
+    **Changing the AudioCraft cache directory**
+
+    Set the `AUDIOCRAFT_CACHE_DIR` environment variable before running your script:
+
+    ```bash
+    export AUDIOCRAFT_CACHE_DIR=/path/to/your/cache
+    python your_script.py
+    ```
+
+    **Changing the general Hugging Face cache**
+
+    Other Hugging Face models (e.g. T5 used for text conditioning) respect the standard `HF_HOME` or `TRANSFORMERS_CACHE` environment variables. See the [Hugging Face Transformers cache documentation](https://huggingface.co/docs/transformers/installation#cache-setup) for the full list of variables.
+
+    **Changing the Demucs cache (melody models)**
+
+    Models that use Demucs source separation (e.g. `facebook/musicgen-melody`) download Demucs via Torch Hub. To change that location, set `TORCH_HOME`:
+
+    ```bash
+    export TORCH_HOME=/path/to/torch/hub/cache
+    ```
+
+    See the [Torch Hub documentation](https://pytorch.org/docs/stable/hub.html#where-are-my-downloaded-models-saved) for details.
+  </Accordion>
+
+  <Accordion title="What are the GPU requirements?">
+    A GPU is required for practical use of the medium and large models. CPU inference is possible but very slow.
+
+    | Model size | Approximate VRAM |
+    |---|---|
+    | Small (~300 M parameters) | ~4 GB |
+    | Medium (~1.5 B parameters) | **~16 GB** |
+    | Large (~3.3 B parameters) | >16 GB |
+
+    The recommended configuration is a GPU with at least **16 GB of memory** for medium-sized models. Smaller GPUs can still run the `small` models or generate short sequences with medium models.
+
+    <Tip>
+      For training, FSDP (Fully Sharded Data Parallel) shards optimizer state across GPUs to free memory for activations. Use FSDP for model sizes beyond ~1.5 B parameters or when you run out of memory with autocast alone.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="What is the license for AudioCraft?">
+    AudioCraft uses a dual license:
+
+    | Component | License |
+    |---|---|
+    | **Code** (this repository) | [MIT License](https://github.com/facebookresearch/audiocraft/blob/main/LICENSE) |
+    | **Model weights** | [CC-BY-NC 4.0](https://github.com/facebookresearch/audiocraft/blob/main/LICENSE_weights) |
+
+    The CC-BY-NC 4.0 license on model weights means the pretrained checkpoints may be used for research and non-commercial purposes only. If you intend to use AudioCraft in a commercial product, you must train your own model weights on appropriately licensed data.
+  </Accordion>
+
+  <Accordion title="Does AudioCraft work on Windows?">
+    Windows is not an officially supported platform. AudioCraft depends on `ffmpeg` for all audio reading and writing, which must be available on the system `PATH`.
+
+    The community has produced tutorials for getting AudioCraft running on Windows:
+
+    - [@FurkanGozukara's complete tutorial for AudioCraft/MusicGen on Windows](https://youtu.be/v-YpvPkhdO4)
+    - [@camenduru's Colab notebook](https://www.youtube.com/watch?v=EGfxuTy9Eeo) for running the demo without a local GPU
+
+    <Note>
+      If you are comfortable with WSL2 (Windows Subsystem for Linux), running AudioCraft inside a Linux environment on Windows is the most reliable approach.
+    </Note>
+  </Accordion>
+
+  <Accordion title="What do top-k, top-p, temperature, and classifier-free guidance do?">
+    These are sampling hyperparameters that control the trade-off between diversity and quality of the generated audio.
+
+    **Temperature**
+
+    Scales the logits before the softmax is applied. A temperature of `1.0` leaves the distribution unchanged. Lower values (e.g. `0.5`) concentrate probability mass on the most likely tokens, producing more deterministic and coherent results. Higher values (e.g. `2.0`) flatten the distribution, introducing more variation and potential incoherence.
+
+    **Top-k sampling**
+
+    At each generation step, only the `k` most probable tokens are kept; the rest are set to zero probability before sampling. Setting `top_k=250` is the default for MusicGen. Smaller values make the output more focused; larger values allow more variety.
+
+    **Top-p (nucleus) sampling**
+
+    Instead of a fixed count, top-p keeps the smallest set of tokens whose cumulative probability exceeds `p`. When `top_p > 0`, it overrides `top_k`. A value of `top_p=0.9` is typical for more creative generation.
+
+    **Classifier-free guidance (CFG)**
+
+    AudioCraft runs two forward passes — one conditioned on the text prompt and one unconditional. The final logits are a linear interpolation:
+
+    ```
+    logits = uncond_logits + cfg_coef * (cond_logits - uncond_logits)
+    ```
+
+    A higher `cfg_coef` pushes the generation more strongly toward the prompt but may reduce diversity. The default is `3.0` for MusicGen and AudioGen.
+
+    For a deeper tutorial, see [@FurkanGozukara's guide](https://github.com/FurkanGozukara/Stable-Diffusion/blob/main/Tutorials/AI-Music-Generation-Audiocraft-Tutorial.md#more-info-about-top-k-top-p-temperature-and-classifier-free-guidance-from-chatgpt).
+  </Accordion>
+
+  <Accordion title="Should I use FSDP or autocast for training?">
+    FSDP and autocast are mutually exclusive — FSDP performs its own mixed-precision management internally.
+
+    **Autocast** (`torch.cuda.amp.autocast`) enables mixed-precision training (FP16 compute, FP32 master weights) without any model sharding. It is simpler to set up and works well for models up to ~1.5 B parameters, as long as your GPU has enough VRAM to hold the full model and optimizer state.
+
+    **FSDP** (Fully Sharded Data Parallel) shards model parameters, gradients, and optimizer states across all available GPUs. This reduces per-GPU memory usage significantly, at the cost of increased communication overhead and configuration complexity. Use FSDP when the model + optimizer state no longer fits on a single GPU.
+
+    | Scenario | Recommendation |
+    |---|---|
+    | Single GPU, ≤1.5 B model | autocast |
+    | Multi-GPU, ≤1.5 B model, enough VRAM | autocast |
+    | Multi-GPU, >1.5 B model or limited VRAM | FSDP |
+  </Accordion>
+
+  <Accordion title="Can I use MusicGen from Hugging Face Transformers?">
+    Yes. MusicGen is available in the Hugging Face Transformers library from version 4.31.0 onwards. This is useful if you want to integrate MusicGen into a Transformers-based pipeline without the full AudioCraft dependency.
+
+    ```bash
+    pip install git+https://github.com/huggingface/transformers.git
+    ```
+
+    ```python
+    from transformers import AutoProcessor, MusicgenForConditionalGeneration
+
+    processor = AutoProcessor.from_pretrained('facebook/musicgen-small')
+    model = MusicgenForConditionalGeneration.from_pretrained('facebook/musicgen-small')
+
+    inputs = processor(
+        text=['80s pop track with bassy drums and synth'],
+        padding=True,
+        return_tensors='pt',
+    )
+
+    audio_values = model.generate(**inputs, max_new_tokens=256)
+    ```
+
+    For further details, refer to the [MusicGen model page in the Transformers docs](https://huggingface.co/docs/transformers/main/en/model_doc/musicgen).
+
+    <Note>
+      The Transformers implementation does not support all AudioCraft features (e.g. melody conditioning via `generate_with_chroma`). For the full API, use AudioCraft directly.
+    </Note>
+  </Accordion>
+
+  <Accordion title="How do I change the model cache location?">
+    Use the `AUDIOCRAFT_CACHE_DIR` environment variable to redirect where AudioCraft-specific checkpoints are stored:
+
+    ```bash
+    export AUDIOCRAFT_CACHE_DIR=/mnt/models/audiocraft
+    ```
+
+    For the broader Hugging Face ecosystem (T5 text encoder, etc.), set `HF_HOME`:
+
+    ```bash
+    export HF_HOME=/mnt/models/huggingface
+    ```
+
+    For Demucs (used by melody-conditioned models), set `TORCH_HOME`:
+
+    ```bash
+    export TORCH_HOME=/mnt/models/torch
+    ```
+
+    You can also set these variables in your Python script before importing `audiocraft`:
+
+    ```python
+    import os
+    os.environ['AUDIOCRAFT_CACHE_DIR'] = '/mnt/models/audiocraft'
+    os.environ['HF_HOME'] = '/mnt/models/huggingface'
+
+    from audiocraft.models import MusicGen
+    ```
+  </Accordion>
+
+  <Accordion title="How do I export a custom trained model for inference?">
+    After training with Dora, export the language model and compression model checkpoints separately using `audiocraft.utils.export`:
+
+    ```python
+    from audiocraft.utils import export
+    from audiocraft import train
+
+    xp = train.main.get_xp_from_sig('SIG_OF_LM')
+    export.export_lm(
+        xp.folder / 'checkpoint.th',
+        '/checkpoints/my_audio_lm/state_dict.bin',
+    )
+
+    # If you trained your own EnCodec:
+    xp_encodec = train.main.get_xp_from_sig('SIG_OF_ENCODEC')
+    export.export_encodec(
+        xp_encodec.folder / 'checkpoint.th',
+        '/checkpoints/my_audio_lm/compression_state_dict.bin',
+    )
+
+    # If you used a pretrained EnCodec:
+    export.export_pretrained_compression_model(
+        'facebook/encodec_32khz',
+        '/checkpoints/my_audio_lm/compression_state_dict.bin',
+    )
+    ```
+
+    Load the exported model with `MusicGen.get_pretrained`:
+
+    ```python
+    from audiocraft.models import MusicGen
+    model = MusicGen.get_pretrained('/checkpoints/my_audio_lm/')
+    ```
+  </Accordion>
+
+</AccordionGroup>
